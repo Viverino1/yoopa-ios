@@ -1,0 +1,6 @@
+
+# Local credentials
+.env
+
+# Local private sharing database
+*.sqlite3*
