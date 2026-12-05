@@ -5,28 +5,64 @@ import SwiftUI
 struct YoopaActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: ProximityActivityAttributes.self) { context in
-            Label(title(for: context), systemImage: "person.2.fill")
-                .font(.headline)
-                .padding()
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: "person.2.fill")
+                    .font(.title3)
+                details(for: context)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.center) {
-                    Label(title(for: context), systemImage: "person.2.fill")
+                    details(for: context)
                 }
             } compactLeading: {
                 Image(systemName: "person.2.fill")
             } compactTrailing: {
-                Text(context.isStale ? "—" : "\(context.state.nearbyCount ?? 0)")
+                if context.isStale {
+                    Text("—")
+                } else if let start = context.state.togetherSince {
+                    elapsed(from: start)
+                        .font(.caption2.weight(.semibold))
+                        .frame(width: 48, alignment: .trailing)
+                } else {
+                    Text("\(context.state.distanceMeters) m")
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                }
             } minimal: {
                 Image(systemName: "person.2.fill")
             }
         }
     }
 
-    private func title(for context: ActivityViewContext<ProximityActivityAttributes>) -> String {
-        guard !context.isStale, let count = context.state.nearbyCount else {
-            return "Location update delayed"
+    private func details(for context: ActivityViewContext<ProximityActivityAttributes>) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(context.isStale ? "Location update delayed" : context.state.friendName)
+                .font(.headline)
+                .lineLimit(2)
+            if !context.isStale {
+                if let start = context.state.togetherSince {
+                    Text("\(elapsed(from: start)) together")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("\(context.state.distanceMeters) m away")
+                        .font(.subheadline)
+                        .monospacedDigit()
+                }
+            }
         }
-        return count == 1 ? "1 friend nearby" : "\(count) friends nearby"
+    }
+
+    private func elapsed(from start: Date) -> Text {
+        Text(.durationOffset(to: start), format: Duration.UnitsFormatStyle(
+            allowedUnits: [.hours, .minutes, .seconds],
+            width: .narrow,
+            maximumUnitCount: 1,
+            fractionalPart: .hide(rounded: .towardZero)
+        ))
+        .monospacedDigit()
     }
 }

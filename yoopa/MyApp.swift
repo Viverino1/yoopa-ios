@@ -1,18 +1,27 @@
 import SwiftUI
-import ClerkKit
+import FirebaseCore
+import UIKit
+
+@MainActor
+final class YoopaAppDelegate: NSObject, UIApplicationDelegate {
+    let runtime = ProximityRuntime()
+
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        FirebaseApp.configure()
+        runtime.start()
+        return true
+    }
+}
 
 @main struct MyApp: App {
-    @State private var manager = ProximityManager()
-
-    init() {
-        Clerk.configure(publishableKey: "pk_test_c2hpbmluZy1yb2RlbnQtMTc5MS5jbGVyay5hY2NvdW50cy5kZXYk")
-    }
+    @UIApplicationDelegateAdaptor(YoopaAppDelegate.self) private var appDelegate
 
     var body: some Scene {
         WindowGroup {
-            ContentView(manager: manager)
-                .environment(Clerk.shared)
-                .onAppear { manager.resumeInForeground() }
+            ContentView(runtime: appDelegate.runtime)
         }
     }
 }

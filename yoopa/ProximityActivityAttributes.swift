@@ -1,7 +1,10 @@
 import ActivityKit
+import Foundation
 
-struct ProximityActivityAttributes: ActivityAttributes {
-    struct ContentState: Codable, Hashable {
-        var nearbyCount: Int?
+nonisolated struct ProximityActivityAttributes: ActivityAttributes {
+    struct ContentState: Codable, Hashable, Sendable {
+        let friendName: String
+        let distanceMeters: Int
+        let togetherSince: Date?
     }
 }

@@ -10,6 +10,21 @@
       "Base",
     ],
   },
+  "packages": [
+    {
+      "kind": "remote",
+      "repository": "https://github.com/firebase/firebase-ios-sdk.git",
+      "version": {
+        "up-to-next-major-version": "13.2.0",
+      },
+    }, {
+      "kind": "remote",
+      "repository": "https://github.com/google/GoogleSignIn-iOS.git",
+      "version": {
+        "up-to-next-major-version": "10.1.0",
+      },
+    },
+  ],
   "files": [
     { "kind": "folder", "path": "yoopa", "target-membership": [ "yoopa" ] },
     {
@@ -42,9 +57,6 @@
       ],
     },
   ],
-  "packages": [
-    { "kind": "remote", "repository": "https://github.com/clerk/clerk-ios", "version": { "up-to-next-major-version": "1.8.0" } },
-  ],
   "targets": [
     {
       "name": "yoopa",
@@ -53,12 +65,10 @@
       "product-type": "application",
       "dependencies": [
         "YoopaActivityExtension",
-        { "kind": "package", "package": "clerk-ios", "product-name": "ClerkKit" },
-        { "kind": "package", "package": "clerk-ios", "product-name": "ClerkKitUI" },
-      ],
-      "package-product-members": [
-        { "package": "clerk-ios", "product-name": "ClerkKit", "build-phase": { "build-phase": "frameworks" } },
-        { "package": "clerk-ios", "product-name": "ClerkKitUI", "build-phase": { "build-phase": "frameworks" } },
+        { "kind": "package", "package": "firebase-ios-sdk", "product-name": "FirebaseAuth" },
+        { "kind": "package", "package": "firebase-ios-sdk", "product-name": "FirebaseCore" },
+        { "kind": "package", "package": "GoogleSignIn-iOS", "product-name": "GoogleSignIn" },
+        { "kind": "package", "package": "GoogleSignIn-iOS", "product-name": "GoogleSignInSwift" },
       ],
       "build-phases": [
         "compile-sources",
@@ -70,8 +80,28 @@
           "bundle-base-path": "plugins-directory",
         },
       ],
+      "package-product-members": [
+        {
+          "package": "GoogleSignIn-iOS",
+          "product-name": "GoogleSignIn",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "GoogleSignIn-iOS",
+          "product-name": "GoogleSignInSwift",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "firebase-ios-sdk",
+          "product-name": "FirebaseAuth",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "firebase-ios-sdk",
+          "product-name": "FirebaseCore",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
       "build-settings": {
-        "CODE_SIGN_ENTITLEMENTS": "yoopa/yoopa.entitlements",
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": "yoopa/Simulator.entitlements",
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": "yoopa/Proximity.entitlements",
         "CODE_SIGN_STYLE": "Automatic",
         "CURRENT_PROJECT_VERSION": "1",
         "DEVELOPMENT_TEAM": "ZWJ2BRY97A",
@@ -80,9 +110,9 @@
         "ENABLE_USER_SELECTED_FILES": "readonly",
         "GENERATE_INFOPLIST_FILE": "YES",
         "INFOPLIST_FILE": "Info.plist",
-        "INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription": "Yoopa uses your location in the background to notify you when your friend is nearby or leaves.",
-        "INFOPLIST_KEY_NSLocationWhenInUseUsageDescription": "Yoopa uses your location to check whether your friend is nearby while you share.",
         "INFOPLIST_KEY_NSSupportsLiveActivities": "YES",
+        "INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription": "Yoopa uses your location while your phone is locked or you use another app so it can alert you when friends enter or leave proximity.",
+        "INFOPLIST_KEY_NSLocationWhenInUseUsageDescription": "Yoopa uploads your latest location to your private Firebase account when location uploads are on.",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]": "YES",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]": "YES",
         "INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]": "YES",
@@ -96,6 +126,10 @@
         "LD_RUNPATH_SEARCH_PATHS": "@executable_path/Frameworks",
         "LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]": "@executable_path/../Frameworks",
         "MARKETING_VERSION": "1.0",
+        "OTHER_LDFLAGS": [
+          "$(inherited)",
+          "-ObjC",
+        ],
         "PRODUCT_BUNDLE_IDENTIFIER": "com.bitsatomtechnologiesllc.yoopa",
         "PRODUCT_NAME": "$(TARGET_NAME)",
         "REGISTER_APP_GROUPS": "YES",

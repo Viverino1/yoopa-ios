@@ -8,14 +8,11 @@
             <key>CFBundleURLSchemes</key>
             <array><string>yoopa</string></array>
         </dict>
+        <dict>
+            <key>CFBundleURLSchemes</key>
+            <array><string>com.googleusercontent.apps.534182216111-c8j4rfoalm01p26n3sj5iu77qsbf7tt4</string></array>
+        </dict>
     </array>
-    <key>NSAppTransportSecurity</key>
-    <dict>
-        <key>NSAllowsLocalNetworking</key>
-        <true/>
-    </dict>
-    <key>YoopaProfileServiceURL</key>
-    <string>$(YOOPA_PROFILE_SERVICE_URL)</string>
     <key>UIBackgroundModes</key>
     <array><string>location</string></array>
 </dict>
