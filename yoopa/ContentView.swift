@@ -22,6 +22,9 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
         didSet { onTrackingChanged?() }
     }
     private(set) var hasAlwaysLocation = false
+    /// Proximity needs ≤25 m fixes, so reduced accuracy breaks hangout detection.
+    private(set) var hasPreciseLocation = false
+    private(set) var authorizationStatus = CLAuthorizationStatus.notDetermined
     var onSample: (() -> Void)?
     var onTrackingChanged: (() -> Void)?
     private(set) var locationUploadStatus = ""
@@ -43,6 +46,8 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
         locationManager.desiredAccuracy = kCLLocationAccuracyBest
         locationManager.distanceFilter = kCLDistanceFilterNone
         hasAlwaysLocation = locationManager.authorizationStatus == .authorizedAlways
+        authorizationStatus = locationManager.authorizationStatus
+        hasPreciseLocation = locationManager.accuracyAuthorization == .fullAccuracy
         locationManager.pausesLocationUpdatesAutomatically = false
     }
 
@@ -143,6 +148,8 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         hasAlwaysLocation = manager.authorizationStatus == .authorizedAlways
+        authorizationStatus = manager.authorizationStatus
+        hasPreciseLocation = manager.accuracyAuthorization == .fullAccuracy
         resumeLocationUpdates()
     }
 
@@ -221,7 +228,7 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
             accuracy: location.horizontalAccuracy,
             updatedAt: location.timestamp.timeIntervalSince1970
         )
-        locationUploadTask = BackgroundWork(name: "Upload location") {
+        locationUploadTask = BackgroundWork(name: "Upload location") { [self] in
             defer {
                 if locationUploadGeneration == generation { locationUploadTask = nil }
             }
@@ -276,137 +283,47 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
 
 }
 
+
+/// Root view: sign-in until there's an account, then the tab shell. Owns deep links, account alerts
+/// and foreground handling so they work on every screen.
 struct ContentView: View {
     @Bindable var runtime: ProximityRuntime
-    private var manager: LocationUploadManager { runtime.locations }
-    private var user: FirebaseAuth.User? { runtime.user }
-    private var friends: FriendsManager { runtime.friends }
-    private var proximity: ProximityMonitor { runtime.proximity }
     @State private var pendingInvite: FriendInvite?
-    @State private var qrInvite: FriendInvite?
     @Environment(\.scenePhase) private var scenePhase
+
     var body: some View {
-        @Bindable var proximity = proximity
-        NavigationStack {
-            Form {
-                Section("Account") {
-                    if let user {
-                        HStack(spacing: 12) {
-                            ProfilePhoto(url: user.photoURL, size: 48)
-                            VStack(alignment: .leading) {
-                                Text(user.displayName ?? "Yoopa account").font(.headline)
-                                if let email = user.email {
-                                    Text(email).font(.subheadline).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    } else {
-                        AuthenticationView()
-                    }
-                }
-                if user != nil {
-                    Section {
-                        Button("Sign out", role: .destructive) {
-                            do {
-                                try Auth.auth().signOut()
-                                GIDSignIn.sharedInstance.signOut()
-                            } catch {
-                                runtime.accountError = error.localizedDescription
-                            }
-                        }
-                    }
-                }
-                if manager.accountID != nil {
-                    Section {
-                        Button(manager.isUploadingLocation ? "Pause location updates" : "Resume location updates") {
-                            manager.updateLocationUploadPreference(!manager.isUploadingLocation)
-                        }
-                        if let lastUpload = manager.lastLocationUpload {
-                            TimelineView(.periodic(from: lastUpload, by: 1)) { context in
-                                let seconds = max(0, Int(context.date.timeIntervalSince(lastUpload)))
-                                Text("Last uploaded \(seconds)s ago")
-                                    .monospacedDigit()
-                            }
-                            .font(.footnote)
-                        }
-                        if !manager.locationUploadStatus.isEmpty {
-                            Text(manager.locationUploadStatus).font(.footnote)
-                        }
-                    } header: {
-                        Text("Firebase location")
-                    } footer: {
-                        Text("Your friends can see your most recent location, even when uploads are off.")
-                    }
-                }
-                if let user, manager.accountID == user.uid {
-                    Section {
-                        if proximity.blockingAuthorized {
-                            Button("Choose apps to allow") { proximity.chooseAllowedApps() }
-                        } else {
-                            Button("Enable app blocking") { Task { await proximity.enableAppBlocking() } }
-                        }
-                        if !proximity.alertsEnabled {
-                            Button("Enable proximity alerts") { Task { await proximity.enableAlerts() } }
-                        }
-                        if proximity.usesBackgroundLocation && !manager.hasAlwaysLocation {
-                            Button("Allow background location") { manager.requestAlwaysLocation() }
-                        }
-                        if let message = proximity.settingMessage {
-                            Text(message).font(.footnote).foregroundStyle(.secondary)
-                        }
-                    } header: {
-                        Text("Proximity")
-                    } footer: {
-                        Text("When a friend is nearby, Yoopa blocks eligible apps except those you allow. Always Location and Precise Location help proximity alerts work while your phone is locked.")
-                    }
-                    FriendsSections(manager: friends, locationManager: manager, proximity: proximity, uid: user.uid,
-                                    pendingInvite: $pendingInvite, qrInvite: $qrInvite)
-                        .id(user.uid)
-                }
-                Section("Debug") {
-                    Text(manager.locationDiagnostic)
-                    Text(manager.coordinatesDiagnostic).monospaced()
-                }
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
+        Group {
+            if let user = runtime.user {
+                MainShell(runtime: runtime, user: user, pendingInvite: $pendingInvite)
+                    .id(user.uid)
+            } else {
+                AuthenticationView()
             }
-            .navigationTitle("Yoopa")
-            .sheet(item: $qrInvite) { invite in
-                InviteQRCodeView(invite: invite)
+        }
+        .preferredColorScheme(.dark)
+        .onOpenURL { url in
+            if !GIDSignIn.sharedInstance.handle(url), let invite = FriendInvite(url: url) {
+                pendingInvite = invite
             }
-            .onOpenURL { url in
-                if !GIDSignIn.sharedInstance.handle(url), let invite = FriendInvite(url: url) {
-                    pendingInvite = invite
-                }
-            }
-            .onChange(of: user?.uid) {
-                qrInvite = nil
-            }
-            .alert("Could not sign out", isPresented: Binding(
-                get: { runtime.accountError != nil },
-                set: { if !$0 { runtime.accountError = nil } }
-            )) {
-                Button("OK", role: .cancel) { runtime.accountError = nil }
-            } message: {
-                Text(runtime.accountError ?? "")
-            }
-            .alert("Friend sharing", isPresented: Binding(
-                get: { friends.actionError != nil },
-                set: { if !$0 { friends.actionError = nil } }
-            )) {
-                Button("OK", role: .cancel) { friends.actionError = nil }
-            } message: {
-                Text(friends.actionError ?? "")
-            }
-            .familyActivityPicker(title: "Choose apps to allow", headerText: "Select individual apps to keep available when a friend is nearby.", isPresented: $proximity.showsAppPicker, selection: $proximity.selection)
-            .onChange(of: proximity.showsAppPicker) { _, showing in
-                if !showing { proximity.saveAllowedApps() }
-            }
-            .refreshable { await runtime.pullToRefresh() }
-            .onChange(of: scenePhase, initial: true) {
-                runtime.setForeground(scenePhase == .active)
-            }
+        }
+        .alert("Could not sign out", isPresented: Binding(
+            get: { runtime.accountError != nil },
+            set: { if !$0 { runtime.accountError = nil } }
+        )) {
+            Button("OK", role: .cancel) { runtime.accountError = nil }
+        } message: {
+            Text(runtime.accountError ?? "")
+        }
+        .alert("Friend sharing", isPresented: Binding(
+            get: { runtime.friends.actionError != nil },
+            set: { if !$0 { runtime.friends.actionError = nil } }
+        )) {
+            Button("OK", role: .cancel) { runtime.friends.actionError = nil }
+        } message: {
+            Text(runtime.friends.actionError ?? "")
+        }
+        .onChange(of: scenePhase, initial: true) {
+            runtime.setForeground(scenePhase == .active)
         }
     }
 }

@@ -1,0 +1,62 @@
+{
+  "rules": {
+    "userGroups": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "$gid": {
+          ".write": "auth != null && ((auth.uid === $uid && !newData.exists()) || newData.parent().parent().parent().child('groups').child($gid).child('members').child(auth.uid).child('joined').val() === true)",
+          ".validate": "newData.val() === true && newData.parent().parent().parent().child('groups').child($gid).child('members').child($uid).exists()"
+        }
+      }
+    },
+    "groups": {
+      "$gid": {
+        ".read": "auth != null && data.child('members').child(auth.uid).exists()",
+        ".write": "auth != null && !data.exists() && newData.child('owner').val() === auth.uid && newData.child('members').child(auth.uid).child('joined').val() === true",
+        ".validate": "newData.hasChildren(['name', 'owner', 'members'])",
+        "name": {
+          ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 40"
+        },
+        "owner": {
+          ".validate": "newData.isString()"
+        },
+        "createdAt": {
+          ".validate": "newData.isNumber()"
+        },
+        "maxMembers": {
+          ".validate": "newData.isNumber() && newData.val() >= 2 && newData.val() <= 12"
+        },
+        "members": {
+          "$uid": {
+            ".write": "auth != null && ((auth.uid === $uid && data.exists()) || (!data.exists() && root.child('groups').child($gid).child('members').child(auth.uid).child('joined').val() === true))",
+            ".validate": "newData.hasChildren(['name', 'joined']) && newData.child('name').isString() && newData.child('name').val().length <= 80 && newData.child('joined').isBoolean() && (auth.uid === $uid || (newData.child('joined').val() === false && ((root.child('friendships').child(auth.uid + ':' + $uid).exists() && !root.child('friendships').child(auth.uid + ':' + $uid).child('removedAt').exists()) || (root.child('friendships').child($uid + ':' + auth.uid).exists() && !root.child('friendships').child($uid + ':' + auth.uid).child('removedAt').exists()))))",
+            "$other": {
+              ".validate": "$other === 'name' || $other === 'joined'"
+            }
+          }
+        },
+        "noLock": {
+          "$wid": {
+            ".write": "auth != null && root.child('groups').child($gid).child('members').child(auth.uid).child('joined').val() === true",
+            ".validate": "newData.hasChildren(['label', 'days', 'start', 'end']) && newData.child('label').isString() && newData.child('label').val().length <= 40 && newData.child('days').isNumber() && newData.child('days').val() >= 1 && newData.child('days').val() <= 127 && newData.child('start').isNumber() && newData.child('start').val() >= 0 && newData.child('start').val() < 1440 && newData.child('end').isNumber() && newData.child('end').val() >= 0 && newData.child('end').val() <= 1440"
+          }
+        },
+        "apps": {
+          "$aid": {
+            ".write": "auth != null && root.child('groups').child($gid).child('members').child(auth.uid).child('joined').val() === true && (!data.exists() || !newData.exists())",
+            ".validate": "newData.hasChildren(['name']) && newData.child('name').isString() && newData.child('name').val().length > 0 && newData.child('name').val().length <= 40",
+            "approvals": {
+              "$uid": {
+                ".write": "auth != null && auth.uid === $uid && root.child('groups').child($gid).child('members').child(auth.uid).child('joined').val() === true",
+                ".validate": "$uid === auth.uid && newData.val() === true"
+              }
+            }
+          }
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    }
+  }
+}

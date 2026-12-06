@@ -18,10 +18,12 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
         didSet { if oldValue != blockingAuthorized { onPermissionsChanged?() } }
     }
     var onPermissionsChanged: (() -> Void)?
-    var showsAppPicker = false
-    var selection = FamilyActivitySelection()
-    private var allowedApps = FamilyActivitySelection()
-    private let allowedAppsKey = "proximityAllowedApps"
+    /// Group hangouts you're part of right now. Apps lock only during these.
+    private(set) var hangouts: [GroupHangout] = []
+    private var hangoutGroups: [YoopaGroup] = []
+    /// This phone's apps for each agreed group app, keyed "groupID/appID". App tokens can't be shared
+    /// between people, so each member links the group's agreed names to their own apps.
+    private var linkedApps: [String: FamilyActivitySelection] = [:]
     private let shields = ManagedSettingsStore(named: .init("yoopa-proximity"))
     private var previousState: ProximityActivityAttributes.ContentState?
     private var lastActivityUpdate = Date.distantPast
@@ -36,10 +38,6 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
 
     override init() {
         super.init()
-        if let data = UserDefaults.standard.data(forKey: allowedAppsKey),
-           let settings = try? JSONDecoder().decode(FamilyActivitySelection.self, from: data) {
-            allowedApps = settings
-        }
         blockingAuthorized = AuthorizationCenter.shared.authorizationStatus == .approved
         shields.clearAllSettings()
         UNUserNotificationCenter.current().delegate = self
@@ -72,23 +70,38 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    func chooseAllowedApps() {
-        selection = allowedApps
-        settingMessage = nil
-        showsAppPicker = true
+    // MARK: Group allowed apps on this phone
+
+    func linkedSelection(groupID: String, appID: String) -> FamilyActivitySelection? {
+        linkedApps["\(groupID)/\(appID)"]
     }
 
-    func saveAllowedApps() {
+    /// Saves which of this phone's apps match an agreed group app. Returns false if the selection is invalid.
+    @discardableResult
+    func linkApp(groupID: String, appID: String, selection: FamilyActivitySelection) -> Bool {
         guard selection.categoryTokens.isEmpty, selection.webDomainTokens.isEmpty,
-              selection.applicationTokens.count <= 50 else {
-            settingMessage = "Choose up to 50 individual apps. Your previous selection is still saved."
-            return
+              (1...5).contains(selection.applicationTokens.count) else {
+            settingMessage = "Choose 1 to 5 individual apps for this name."
+            return false
         }
-        guard let data = try? JSONEncoder().encode(selection) else { return }
-        allowedApps = selection
-        UserDefaults.standard.set(data, forKey: allowedAppsKey)
+        linkedApps["\(groupID)/\(appID)"] = selection
+        saveLinkedApps()
         settingMessage = nil
         applyShields()
+        return true
+    }
+
+    func unlinkApp(groupID: String, appID: String) {
+        linkedApps["\(groupID)/\(appID)"] = nil
+        saveLinkedApps()
+        applyShields()
+    }
+
+    private func linkedAppsKey(for uid: String) -> String { "groupLinkedApps.\(uid)" }
+
+    private func saveLinkedApps() {
+        guard let accountID, let data = try? JSONEncoder().encode(linkedApps) else { return }
+        UserDefaults.standard.set(data, forKey: linkedAppsKey(for: accountID))
     }
 
     func setAccount(_ uid: String?) {
@@ -97,6 +110,8 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
         confirmedNearby = uid.map {
             Set(UserDefaults.standard.stringArray(forKey: confirmationKey(for: $0)) ?? [])
         } ?? []
+        linkedApps = uid.flatMap { UserDefaults.standard.data(forKey: linkedAppsKey(for: $0)) }
+            .flatMap { try? JSONDecoder().decode([String: FamilyActivitySelection].self, from: $0) } ?? [:]
         clearProximity()
     }
 
@@ -104,7 +119,7 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
         "confirmedNearby.\(uid)"
     }
 
-    func update(friends: [Friend], own: CLLocation?, enabled: Bool, now: Date = .now) {
+    func update(friends: [Friend], own: CLLocation?, enabled: Bool, groups: [YoopaGroup], now: Date = .now) {
         guard enabled, let accountID, let own, valid(own.timestamp, at: now),
               (0...100).contains(own.horizontalAccuracy) else {
             clearProximity()
@@ -141,7 +156,21 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
             UserDefaults.standard.set(confirmed.sorted(), forKey: confirmationKey(for: accountID))
         }
         nearbySince = sessions
-        applyShields()
+        updateHangouts(groups: groups, own: own, accountID: accountID, now: now)
+        applyShields(now: now)
+
+        if let hangout = hangouts.min(by: { ($0.since, $0.id) < ($1.since, $1.id) }) {
+            let names = hangout.memberIDs.filter { $0 != accountID }
+                .map { Self.firstName(hangout.memberNames[$0] ?? "Friend") }
+                .joined(separator: ", ")
+            let state = ProximityActivityAttributes.ContentState(friendName: "\(hangout.name) · \(names)",
+                                                                 distanceMeters: 0, togetherSince: hangout.since)
+            let present = Set(hangout.memberIDs)
+            let staleDate = candidates.filter { present.contains($0.friend.id) }.map(\.expiresAt).min()
+            syncLiveActivity(state, staleDate: staleDate, now: now)
+            return
+        }
+
         let together = candidates.compactMap { candidate -> (name: String, id: String, since: Date, expiresAt: Date)? in
             guard let since = candidate.since else { return nil }
             return (Self.firstName(candidate.friend.name), candidate.friend.id, since, candidate.expiresAt)
@@ -166,8 +195,51 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
         name.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? "Friend"
     }
 
+    /// A group hangout is you plus any joined members of the same group who are confirmed nearby.
+    private func updateHangouts(groups: [YoopaGroup], own: CLLocation, accountID: String, now: Date) {
+        var next: [GroupHangout] = []
+        var active: [YoopaGroup] = []
+        for group in groups where group.isJoined(accountID) {
+            let present = group.joinedIDs.filter { $0 != accountID && nearbySince[$0] != nil }
+            guard !present.isEmpty else { continue }
+            let previous = hangouts.first { $0.groupID == group.id }
+            var departures = previous?.departures ?? [:]
+            for memberID in previous?.memberIDs ?? [] where memberID != accountID && !present.contains(memberID) {
+                if departures[memberID] == nil { departures[memberID] = now }
+            }
+            for memberID in present { departures[memberID] = nil }
+            let ids = [accountID] + present
+            next.append(GroupHangout(
+                id: group.id, groupID: group.id, name: group.name, memberIDs: ids,
+                memberNames: Dictionary(uniqueKeysWithValues: (ids + departures.keys).map { ($0, group.name(of: $0)) }),
+                since: previous?.since ?? now, includesMe: true, departures: departures,
+                latitude: own.coordinate.latitude, longitude: own.coordinate.longitude
+            ))
+            active.append(group)
+        }
+        hangoutGroups = active
+        if next != hangouts { hangouts = next }
+    }
+
+    /// Whether your apps are locked for this hangout right now (for status text).
+    func isLocking(groupID: String, now: Date = .now) -> Bool {
+        blockingAuthorized && restrictingGroups(now: now).contains { $0.id == groupID }
+    }
+
+    private func restrictingGroups(now: Date) -> [YoopaGroup] {
+        hangoutGroups.filter { !$0.isInNoLockWindow(at: now) }
+    }
+
+    private func allowedTokens(for group: YoopaGroup) -> Set<ApplicationToken> {
+        group.agreedApps.reduce(into: Set<ApplicationToken>()) { tokens, app in
+            tokens.formUnion(linkedApps["\(group.id)/\(app.id)"]?.applicationTokens ?? [])
+        }
+    }
+
     private func clearProximity() {
         nearbySince = [:]
+        hangouts = []
+        hangoutGroups = []
         shields.clearAllSettings()
         syncLiveActivity(nil, staleDate: nil, now: .now)
     }
@@ -181,13 +253,20 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
         return age >= -5 && age < 30
     }
 
-    private func applyShields() {
-        if nearbySince.isEmpty || AuthorizationCenter.shared.authorizationStatus != .approved {
+    /// Locks only while you're in a group hangout. Groups inside a no-lock window add no restriction,
+    /// so the lock lifts only when every active group is in one. With several restricting groups,
+    /// only apps every one of them allows stay open.
+    private func applyShields(now: Date = .now) {
+        let restricting = restrictingGroups(now: now)
+        guard !restricting.isEmpty, AuthorizationCenter.shared.authorizationStatus == .approved else {
             shields.clearAllSettings()
-        } else {
-            shields.shield.applications = nil
-            shields.shield.applicationCategories = .all(except: allowedApps.applicationTokens)
+            return
         }
+        let allowed = restricting.dropFirst().reduce(allowedTokens(for: restricting[0])) {
+            $0.intersection(allowedTokens(for: $1))
+        }
+        shields.shield.applications = nil
+        shields.shield.applicationCategories = .all(except: allowed)
     }
 
     private func notify(_ title: String) {

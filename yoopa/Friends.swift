@@ -54,8 +54,9 @@ enum FriendsError: LocalizedError {
     }
 }
 
+/// Authenticated Realtime Database REST access, shared by friends and groups.
 @MainActor
-private struct FriendsDatabase {
+struct FriendsDatabase {
     let uid: String
     let token: String
     let name: String

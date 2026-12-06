@@ -10,13 +10,16 @@ final class ProximityRuntime {
     let locations = LocationUploadManager()
     let friends = FriendsManager()
     let proximity = ProximityMonitor()
+    let groups = GroupsManager()
     private(set) var user: FirebaseAuth.User?
     var accountError: String?
 
     private var authListener: Task<Void, Never>?
     private var heartbeat: Task<Void, Never>?
     private var refreshWork: BackgroundWork?
+    private var groupsWork: BackgroundWork?
     private var lastRefreshAttempt = Date.distantPast
+    private var lastGroupsRefresh = Date.distantPast
     private var foreground = false
 
     init() {
@@ -26,6 +29,7 @@ final class ProximityRuntime {
         }
         locations.onTrackingChanged = { [weak self] in self?.evaluate() }
         friends.onLocationsChanged = { [weak self] in self?.evaluate() }
+        groups.onGroupsChanged = { [weak self] in self?.evaluate() }
         proximity.onPermissionsChanged = { [weak self] in self?.configureLocation() }
     }
 
@@ -47,6 +51,7 @@ final class ProximityRuntime {
         if active {
             locations.resumeLocationUpdates()
             refreshFriends(force: true)
+            refreshGroups(force: true)
             Task { await proximity.refreshPermissions() }
         }
         updateHeartbeat()
@@ -54,7 +59,9 @@ final class ProximityRuntime {
 
     func pullToRefresh() async {
         guard let uid = user?.uid else { return }
-        await friends.refreshLocations(uid: uid)
+        async let friendsDone: Void = friends.refreshLocations(uid: uid)
+        async let groupsDone: Void = groups.refresh(uid: uid)
+        _ = await (friendsDone, groupsDone)
     }
 
     private func applyAccount(_ account: FirebaseAuth.User?) {
@@ -65,15 +72,22 @@ final class ProximityRuntime {
         if user?.uid != accepted?.uid {
             refreshWork?.cancel()
             refreshWork = nil
+            groupsWork?.cancel()
+            groupsWork = nil
             lastRefreshAttempt = .distantPast
+            lastGroupsRefresh = .distantPast
             user = nil
             friends.reset()
             proximity.setAccount(accepted?.uid)
+            groups.setAccount(accepted?.uid)
             user = accepted
             locations.setAccount(accepted?.uid)
             configureLocation()
             if let uid = accepted?.uid {
-                if foreground { refreshFriends(force: true) }
+                if foreground {
+                    refreshFriends(force: true)
+                    refreshGroups(force: true)
+                }
                 Task { await friends.publishProfilePhoto(uid: uid) }
             }
         } else {
@@ -111,6 +125,7 @@ final class ProximityRuntime {
                 guard let self else { return }
                 self.evaluate()
                 self.refreshFriends()
+                self.refreshGroups()
 #if targetEnvironment(simulator)
                 if self.foreground { self.locations.refreshSimulatedLocation() }
 #endif
@@ -137,8 +152,24 @@ final class ProximityRuntime {
         }
     }
 
+    /// Group membership changes rarely, so poll every 30 s instead of with every friend refresh.
+    private func refreshGroups(force: Bool = false) {
+        guard let uid = user?.uid, groupsWork == nil, foreground || proximity.usesBackgroundLocation,
+              force || Date.now.timeIntervalSince(lastGroupsRefresh) >= 30 else { return }
+        lastGroupsRefresh = .now
+        groupsWork = BackgroundWork(name: "Refresh groups") { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.user?.uid == uid { self.groupsWork = nil }
+            }
+            await self.groups.refresh(uid: uid)
+        }
+    }
+
     private func evaluate() {
         proximity.update(friends: friends.friends, own: locations.latestLocation,
-                         enabled: user != nil && locations.isUploadingLocation)
+                         enabled: user != nil && locations.isUploadingLocation,
+                         groups: groups.groups)
+        groups.updateObservedHangouts(friends: friends.friends, mine: proximity.hangouts, uid: user?.uid)
     }
 }

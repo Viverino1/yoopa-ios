@@ -1,25 +1,79 @@
 import FirebaseAuth
 import FirebaseCore
 import GoogleSignIn
-import GoogleSignInSwift
 import SwiftUI
 import UIKit
 
+/// Sign-in screen in the Yoopa style: Live-style glow orb, Unbounded headline, white capsule CTA.
 struct AuthenticationView: View {
     @State private var isSigningIn = false
     @State private var message: String?
 
     var body: some View {
-        GoogleSignInButton { signIn() }
-            .disabled(isSigningIn)
-        if isSigningIn {
-            ProgressView()
+        VStack(spacing: 0) {
+            Spacer(minLength: 24)
+            GlassGlow(Circle(), size: CGSize(width: 250, height: 250), layout: .orb(), frost: .orb, clipsGlow: false)
+                .overlay {
+                    VStack(spacing: 6) {
+                        Text("Yoopa")
+                            .font(.unbounded(44))
+                            .tracking(-1)
+                            .foregroundStyle(.ypText)
+                        Text("phones down together")
+                            .font(.ui(14, .medium))
+                            .foregroundStyle(.ypOnGlass)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            Spacer(minLength: 32)
+            VStack(spacing: 10) {
+                Text("Hang out for real.")
+                    .font(.unbounded(28))
+                    .tracking(-0.5)
+                    .foregroundStyle(.ypText)
+                    .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
+                Text("When your group is together, Yoopa locks the apps you didn't agree on. Color shows up when people do.")
+                    .font(.ui(15))
+                    .lineSpacing(3)
+                    .foregroundStyle(.ypSecondaryText)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 32)
+            VStack(spacing: 12) {
+                Button { signIn() } label: {
+                    HStack(spacing: 12) {
+                        if isSigningIn {
+                            ProgressView()
+                        } else {
+                            Text("Continue with Google").font(.ui(17, .bold))
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                }
+                .buttonStyle(.glassProminent)
+                .controlSize(.large)
+                .tint(.ypOrange)
+                .disabled(isSigningIn)
+                .accessibilityLabel(isSigningIn ? "Signing in" : "Continue with Google")
+                if let message {
+                    Text(message)
+                        .font(.ui(13))
+                        .foregroundStyle(.ypPinkText)
+                        .multilineTextAlignment(.center)
+                }
+                Text("Your friends see your latest location only after you accept their invite.")
+                    .font(.ui(12))
+                    .foregroundStyle(.ypSecondaryText)
+                    .multilineTextAlignment(.center)
+            }
         }
-        if let message {
-            Text(message)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        }
+        .padding(.horizontal, YoopaLayout.horizontalPadding)
+        .padding(.bottom, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.ypBackground)
     }
 
     private func signIn() {
@@ -73,4 +127,9 @@ struct AuthenticationView: View {
             }
         }
     }
+}
+
+#Preview("Sign in") {
+    AuthenticationView()
+        .preferredColorScheme(.dark)
 }
