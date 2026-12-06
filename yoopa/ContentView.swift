@@ -89,6 +89,8 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
         case .authorizedWhenInUse:
             if UIApplication.shared.applicationState != .background || locationManager.allowsBackgroundLocationUpdates {
                 locationManager.startUpdatingLocation()
+            } else {
+                locationManager.stopUpdatingLocation()
             }
         case .denied, .restricted:
             locationManager.stopUpdatingLocation()
@@ -99,6 +101,13 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
             break
         }
         updateSignificantLocationMonitoring()
+    }
+
+    func didEnterBackground() {
+        updateBackgroundLocation()
+        if !locationManager.allowsBackgroundLocationUpdates {
+            locationManager.stopUpdatingLocation()
+        }
     }
 
     /// Uploads and friend pulls run while the phone is locked or Yoopa is in the background.
@@ -116,9 +125,11 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
 
     private func updateBackgroundLocation() {
         // iOS requires the indicator for When In Use background access. Always can run with it off.
-        let authorized = hasAlwaysLocation || (authorizationStatus == .authorizedWhenInUse && showsBackgroundIndicator)
-        locationManager.showsBackgroundLocationIndicator = showsBackgroundIndicator
-        locationManager.allowsBackgroundLocationUpdates = backgroundLocationEnabled && isUploadingLocation && authorized
+        let status = locationManager.authorizationStatus
+        let authorized = status == .authorizedAlways || (status == .authorizedWhenInUse && showsBackgroundIndicator)
+        let allowsBackground = backgroundLocationEnabled && isUploadingLocation && authorized
+        locationManager.showsBackgroundLocationIndicator = allowsBackground && showsBackgroundIndicator
+        locationManager.allowsBackgroundLocationUpdates = allowsBackground
     }
 
     func requestAlwaysLocation() {
@@ -366,6 +377,7 @@ struct ContentView: View {
         }
         .onChange(of: scenePhase, initial: true) {
             runtime.setForeground(scenePhase == .active)
+            if scenePhase == .background { runtime.locations.didEnterBackground() }
         }
     }
 }

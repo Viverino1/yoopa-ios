@@ -9,16 +9,13 @@ enum HangoutProfile {
     }
 }
 
-struct HangoutProfileSettings: View {
+struct ProfileAgeSection: View {
     let uid: String
     let friends: FriendsManager
     @AppStorage private var savedAge: Int
     @State private var age: String
-    @State private var sharesRange: Bool
     @State private var savingAge = false
     @State private var ageMessage: String?
-
-    private var sharingKey: String { "sharesHangoutAge.\(uid)" }
 
     init(uid: String, friends: FriendsManager) {
         self.uid = uid
@@ -27,7 +24,6 @@ struct HangoutProfileSettings: View {
         let stored = UserDefaults.standard.integer(forKey: ageKey)
         _savedAge = AppStorage(wrappedValue: 0, ageKey)
         _age = State(initialValue: stored > 0 ? String(stored) : "")
-        _sharesRange = State(initialValue: UserDefaults.standard.bool(forKey: "sharesHangoutAge.\(uid)"))
     }
 
     private var validAge: Bool {
@@ -35,49 +31,35 @@ struct HangoutProfileSettings: View {
     }
 
     var body: some View {
-        Form {
-            Section {
-                TextField("Age (optional)", text: $age)
-                    .keyboardType(.numberPad)
-                Toggle("Share age range with friends", isOn: $sharesRange)
-                Button(savingAge ? "Saving…" : "Save age", action: saveAge)
-                    .disabled(savingAge || !validAge)
-            } header: {
-                Text("Age")
-            } footer: {
-                if let ageMessage {
-                    Text(ageMessage)
-                } else {
-                    Text("Your exact age stays on this device. Suggestions use only the group size, general place type, and known age ranges.")
-                }
+        Section {
+            TextField("Age (optional)", text: $age)
+                .keyboardType(.numberPad)
+                .disabled(savingAge)
+            Button(savingAge ? "Saving…" : "Save age", action: saveAge)
+                .disabled(savingAge || !validAge)
+        } header: {
+            Text("Age")
+        } footer: {
+            if let ageMessage {
+                Text(ageMessage)
+            } else {
+                Text("Saving your age shares your age range with friends for hangout ideas. Your exact age stays on this iPhone. Clear the field and save to stop sharing.")
             }
-            .listRowBackground(Color.ypSurface)
         }
-        .scrollContentBackground(.hidden)
-        .background(.ypBackground)
-        .navigationTitle("Hangout ideas")
-        .navigationBarTitleDisplayMode(.inline)
+        .listRowBackground(Color.ypSurface)
     }
 
     private func saveAge() {
         guard validAge, !savingAge else { return }
         savedAge = Int(age) ?? 0
-        let band = sharesRange ? HangoutProfile.ageBand(uid) : nil
-        let wasSharing = UserDefaults.standard.bool(forKey: sharingKey)
-        guard band != nil || wasSharing else {
-            sharesRange = false
-            ageMessage = savedAge > 0 ? "Age saved on this iPhone." : "Age cleared."
-            return
-        }
+        let band = HangoutProfile.ageBand(uid)
         savingAge = true
         ageMessage = nil
         Task {
             defer { savingAge = false }
             do {
                 try await friends.saveHangoutAgeBand(band, uid: uid)
-                UserDefaults.standard.set(band != nil, forKey: sharingKey)
-                sharesRange = band != nil
-                ageMessage = band == nil ? "Age range sharing is off." : "Age saved and age range shared with friends."
+                ageMessage = band == nil ? "Age cleared and sharing stopped." : "Age saved and age range shared with friends."
             } catch {
                 ageMessage = "Your age was saved on this iPhone. Couldn’t update sharing. Try again."
             }

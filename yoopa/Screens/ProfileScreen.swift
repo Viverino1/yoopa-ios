@@ -22,21 +22,14 @@ struct ProfileScreen: View {
                     .listRowBackground(Color.clear)
             }
 
+            if let uid, let friends {
+                ProfileAgeSection(uid: uid, friends: friends)
+            }
+
             Section {
                 stats
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
-            }
-
-            if let uid, let friends {
-                Section {
-                    NavigationLink {
-                        HangoutProfileSettings(uid: uid, friends: friends)
-                    } label: {
-                        Label("Age & hangout ideas", systemImage: "sparkles")
-                    }
-                }
-                .listRowBackground(Color.ypSurface)
             }
 
             Section("Recent hangouts") {
@@ -87,7 +80,7 @@ struct ProfileScreen: View {
                     .overlay { Circle().stroke(.white.opacity(0.9), lineWidth: 3).padding(-1.5) }
             }
             .frame(width: 104, height: 104)
-            .padding(.top, 8)
+            .padding(.top, 36)
             .accessibilityHidden(true)
             VStack(spacing: 2) {
                 Text(name)

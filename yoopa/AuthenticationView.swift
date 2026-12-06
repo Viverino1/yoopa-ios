@@ -12,19 +12,30 @@ struct AuthenticationView: View {
     var body: some View {
         VStack(spacing: 0) {
             Spacer(minLength: 24)
-            GlassGlow(Circle(), size: CGSize(width: 250, height: 250), layout: .orb(), frost: .orb, clipsGlow: false)
-                .overlay {
-                    VStack(spacing: 6) {
-                        Text("Yoopa")
-                            .font(.unbounded(44))
-                            .tracking(-1)
-                            .foregroundStyle(.ypText)
-                        Text("phones down together")
-                            .font(.ui(14, .medium))
-                            .foregroundStyle(.ypOnGlass)
+            VStack(spacing: 10) {
+                Image("YoopaLogoMark")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 112, height: 112)
+                    .clipShape(RoundedRectangle(cornerRadius: 29, style: .continuous))
+                    .accessibilityHidden(true)
+                Text("yoopa")
+                    .font(.unbounded(38, .bold))
+                    .tracking(-1.5)
+                    .foregroundStyle(.ypText)
+                    .accessibilityAddTraits(.isHeader)
+                HStack(spacing: 8) {
+                    HStack(spacing: 4) {
+                        ForEach([Color.ypOrange, .ypTeal, .ypPink], id: \.self) { color in
+                            Circle().fill(color).frame(width: 6, height: 6)
+                        }
                     }
-                    .accessibilityElement(children: .combine)
+                    .accessibilityHidden(true)
+                    Text("phones down, together")
+                        .font(.ui(14, .medium))
+                        .foregroundStyle(.ypSecondaryText)
                 }
+            }
             Spacer(minLength: 32)
             VStack(spacing: 10) {
                 Text("Hang out for real.")
