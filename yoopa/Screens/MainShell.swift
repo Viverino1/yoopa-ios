@@ -7,14 +7,10 @@ import UIKit
 import UserNotifications
 
 enum MainTab: Hashable {
-    case map, groups, events, profile
+    case map, friends, events, profile
 }
 
-private struct LiveRoute: Identifiable, Equatable {
-    let id: String
-}
-
-/// Signed-in shell: native TabView (Liquid Glass tab bar), New group and Settings sheets, Live and Debug.
+/// Signed-in shell: native TabView (Liquid Glass tab bar), Add friends and Settings sheets, Live and Debug.
 /// Converts runtime state into the plain display models the screens draw.
 struct MainShell: View {
     @Bindable var runtime: ProximityRuntime
@@ -22,51 +18,47 @@ struct MainShell: View {
     @Binding var pendingInvite: FriendInvite?
 
     @State private var tab: MainTab = .map
-    @State private var groupsPath: [String] = []
-    @State private var showsNewGroup = false
-    @State private var liveRoute: LiveRoute?
+    @State private var friendsPath: [String] = []
+    @State private var showsAddFriend = false
+    @State private var showsLive = false
     @State private var showsSettings = false
     @State private var showsDebug = false
-    @State private var qrInvite: FriendInvite?
-    @State private var inviteLink: URL?
     @State private var liveActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
+    @AppStorage("didOfferPermissions") private var didOfferPermissions = false
     @Environment(\.scenePhase) private var scenePhase
 
     private var uid: String { user.uid }
     private var proximity: ProximityMonitor { runtime.proximity }
-    private var groups: GroupsManager { runtime.groups }
+    private var friends: FriendsManager { runtime.friends }
     private var locations: LocationUploadManager { runtime.locations }
 
     var body: some View {
         TabView(selection: $tab) {
             Tab("Map", systemImage: "map.fill", value: .map) {
                 HomeScreen(
-                    hangouts: hangoutCards,
+                    hangout: hangoutCard,
                     friends: friendPins,
-                    onInvite: { showsNewGroup = true },
-                    onOpenHangout: { liveRoute = LiveRoute(id: $0.id) }
+                    hasOwnLocation: locations.latestLocation != nil || !locations.isUploadingLocation,
+                    onInvite: { showsAddFriend = true },
+                    onOpenHangout: { showsLive = true }
                 )
             }
 
-            Tab("Groups", systemImage: "person.2.fill", value: .groups) {
-                NavigationStack(path: $groupsPath) {
-                    GroupsScreen(
-                        groups: groupRows,
-                        hangouts: hangoutCards,
-                        loadError: groups.loadError,
-                        onNew: { showsNewGroup = true },
-                        onOpenLive: { liveRoute = LiveRoute(id: $0) },
-                        onJoin: { groupID in
-                            guard let group = groups.groups.first(where: { $0.id == groupID }) else { return }
-                            run { try await groups.join(group, uid: uid) }
-                        }
+            Tab("Friends", systemImage: "person.2.fill", value: .friends) {
+                NavigationStack(path: $friendsPath) {
+                    FriendsScreen(
+                        friends: friends, locations: locations, proximity: proximity, uid: uid,
+                        onAddFriend: { showsAddFriend = true },
+                        onOpenLive: { showsLive = true }
                     )
                     .refreshable { await runtime.pullToRefresh() }
-                    .navigationDestination(for: String.self) { groupID in
-                        groupDetail(groupID)
+                    .navigationDestination(for: String.self) { friendID in
+                        FriendDetailScreen(friends: friends, locations: locations, proximity: proximity,
+                                           uid: uid, friendID: friendID)
                     }
                 }
             }
+            .badge(proximity.nearbySince.count)
 
             Tab("Events", systemImage: "calendar", value: .events) {
                 NavigationStack {
@@ -79,7 +71,9 @@ struct MainShell: View {
                     ProfileScreen(
                         name: user.displayName ?? "Yoopa",
                         handle: handle,
-                        groupCount: groups.groups(joinedBy: uid).count,
+                        photoURL: user.photoURL,
+                        friendCount: friends.friends.count,
+                        history: proximity.history,
                         onSettings: openSettingsSheet,
                         onSignOut: signOut
                     )
@@ -88,107 +82,53 @@ struct MainShell: View {
         }
         .tint(.ypOrange)
         .tabBarMinimizeBehavior(.onScrollDown)
-        .sheet(isPresented: $showsNewGroup) { newGroup }
-        .sheet(isPresented: $showsSettings) { settings }
-        .fullScreenCover(item: $liveRoute) { route in live(route) }
-        .modifier(FriendInviteAcceptance(manager: runtime.friends, uid: uid, pendingInvite: $pendingInvite))
-        .alert("Groups", isPresented: Binding(
-            get: { groups.actionError != nil },
-            set: { if !$0 { groups.actionError = nil } }
-        )) {
-            Button("OK", role: .cancel) { groups.actionError = nil }
-        } message: {
-            Text(groups.actionError ?? "")
+        .sheet(isPresented: $showsAddFriend) {
+            AddFriendSheet(friends: friends, uid: uid, name: user.displayName ?? "Yoopa",
+                           onOpenInvite: { pendingInvite = $0 })
         }
+        .sheet(isPresented: $showsSettings) { settings }
+        .fullScreenCover(isPresented: $showsLive) { live }
+        .modifier(FriendInviteAcceptance(manager: friends, uid: uid, pendingInvite: $pendingInvite,
+                                         onAccepted: { tab = .friends }))
         .onChange(of: scenePhase) {
             if scenePhase == .active { liveActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled }
         }
-    }
-
-    // MARK: Group detail
-
-    @ViewBuilder
-    private func groupDetail(_ groupID: String) -> some View {
-        if let group = groups.groups.first(where: { $0.id == groupID }) {
-            GroupDetailScreen(
-                group: group, uid: uid, friends: runtime.friends.friends,
-                liveHangoutID: hangoutCards.first { $0.groupID == groupID }?.id,
-                actions: detailActions(for: group),
-                onOpenLive: { liveRoute = LiveRoute(id: $0) },
-                onBack: { groupsPath.removeAll { $0 == groupID } }
-            )
-        } else {
-            // Left or removed while open.
-            Color.ypBackground
-                .onAppear { groupsPath.removeAll { $0 == groupID } }
+        .onChange(of: proximity.hangout == nil) { _, ended in
+            if ended { showsLive = false }
         }
-    }
-
-    private func detailActions(for group: YoopaGroup) -> GroupDetailActions {
-        let groups = groups
-        let proximity = proximity
-        let uid = uid
-        return GroupDetailActions(
-            join: { try await groups.join(group, uid: uid) },
-            leave: { try await groups.leave(group, uid: uid) },
-            invite: { try await groups.invite($0, to: group, uid: uid) },
-            proposeApp: { try await groups.proposeApp(named: $0, in: group, uid: uid) },
-            approve: { try await groups.approve($0, in: group, uid: uid) },
-            removeApp: { app in
-                try await groups.remove(app, from: group, uid: uid)
-                proximity.unlinkApp(groupID: group.id, appID: app.id)
-            },
-            addWindow: { try await groups.add($0, to: group, uid: uid) },
-            removeWindow: { try await groups.remove($0, from: group, uid: uid) },
-            link: { proximity.linkApp(groupID: group.id, appID: $0.id, selection: $1) },
-            linkedSelection: { proximity.linkedSelection(groupID: group.id, appID: $0.id) }
-        )
+        .task {
+            // First sign-in: show the permissions the hangout loop needs.
+            guard !didOfferPermissions else { return }
+            didOfferPermissions = true
+            try? await Task.sleep(for: .seconds(0.6))
+            openSettingsSheet()
+        }
     }
 
     // MARK: Sheets and covers
 
-    private var newGroup: some View {
-        NewGroupScreen(
-            friends: runtime.friends.friends,
-            inviteLink: inviteLink,
-            onCancel: { showsNewGroup = false },
-            onShowQR: {
-                run { qrInvite = try await runtime.friends.reusableInvite(uid: uid) }
-            },
-            onCreate: { draft in
-                let chosen = runtime.friends.friends.filter { draft.memberIDs.contains($0.id) }
-                try await groups.create(name: draft.name, friends: chosen, maxMembers: draft.maxMembers,
-                                        appNames: draft.appNames, windows: draft.windows, uid: uid)
-                showsNewGroup = false
-                tab = .groups
-            }
-        )
-        .task {
-            // ShareLink needs the link up front, so reuse (or create) the friend invite on open.
-            guard inviteLink == nil, let invite = try? await runtime.friends.reusableInvite(uid: uid) else { return }
-            inviteLink = URL(string: invite.link)
-        }
-        .sheet(item: $qrInvite) { invite in
-            InviteQRCodeView(invite: invite)
-        }
-    }
-
     private var settings: some View {
-        PermissionsSheet(items: permissionItems, message: proximity.settingMessage, onDebug: { showsDebug = true })
+        PermissionsSheet(items: permissionItems, message: proximity.settingMessage,
+                         ghostMode: !locations.isUploadingLocation,
+                         onGhostMode: { locations.updateLocationUploadPreference(!$0) },
+                         onDebug: { showsDebug = true })
             .sheet(isPresented: $showsDebug) {
                 LegacyDebugView(runtime: runtime)
             }
     }
 
     @ViewBuilder
-    private func live(_ route: LiveRoute) -> some View {
-        if let card = hangoutCards.first(where: { $0.id == route.id }) {
-            LiveHangoutScreen(hangout: card, onClose: { liveRoute = nil })
+    private var live: some View {
+        if let card = hangoutCard {
+            LiveHangoutScreen(hangout: card, appsLocked: proximity.appsLocked,
+                              unlocked: proximity.unlockedForCurrentHangout,
+                              onLeaveEarly: { proximity.leaveEarly() },
+                              onClose: { showsLive = false })
         } else {
-            // The hangout ended while this was opening or open.
+            // The hangout ended while this was opening.
             Color.ypBackground
                 .ignoresSafeArea()
-                .onAppear { liveRoute = nil }
+                .onAppear { showsLive = false }
         }
     }
 
@@ -199,18 +139,18 @@ struct MainShell: View {
         showsSettings = true
     }
 
-    /// The permissions Yoopa uses today. Each switch shows the real status; turning one on asks for it
+    /// The permissions Yoopa uses. Each switch shows the real status; turning one on asks for it
     /// (or opens Settings if it was denied). iOS doesn't let apps revoke access, so off opens Settings.
     private var permissionItems: [PermissionItem] {
         [
             PermissionItem(
-                id: "screenTime", title: "Screen Time", subtitle: "Locks apps during hangouts",
+                id: "screenTime", title: "Screen Time", subtitle: "Locks all apps while friends are near",
                 systemImage: "hourglass", color: .ypOrange, isOn: proximity.blockingAuthorized
             ) { on in
                 if on { Task { await proximity.enableAppBlocking() } } else { openSystemSettings() }
             },
             PermissionItem(
-                id: "location", title: "Location", subtitle: "Always & Precise, finds your group",
+                id: "location", title: "Location", subtitle: "Always & Precise, finds friends within 50 m",
                 systemImage: "location.fill", color: .ypTeal,
                 isOn: locations.hasAlwaysLocation && locations.hasPreciseLocation
             ) { on in
@@ -228,7 +168,7 @@ struct MainShell: View {
                 }
             },
             PermissionItem(
-                id: "liveActivities", title: "Live Activities", subtitle: "Timer on your Lock Screen",
+                id: "liveActivities", title: "Live Activities", subtitle: "Who's with you and for how long",
                 systemImage: "timer", color: .ypText, iconColor: .ypBackground, isOn: liveActivitiesEnabled
             ) { _ in
                 openSystemSettings()
@@ -243,78 +183,23 @@ struct MainShell: View {
 
     // MARK: Display models
 
-    private var hangoutCards: [HangoutCard] {
-        (proximity.hangouts + groups.observedHangouts).map(card(for:))
+    private var hangoutCard: HangoutCard? {
+        proximity.hangout.map {
+            HangoutCard(hangout: $0, locked: proximity.appsLocked, blockingAuthorized: proximity.blockingAuthorized)
+        }
     }
 
-    private func card(for hangout: GroupHangout) -> HangoutCard {
-        let group = groups.groups.first { $0.id == hangout.groupID }
-        let palette = GroupPalette(id: hangout.groupID, isDuo: group?.isDuo ?? (hangout.memberIDs.count == 2))
-        let chip = { (id: String) in PersonChip(id: id, name: hangout.memberNames[id] ?? "Friend", isMe: id == uid) }
-        return HangoutCard(
-            id: hangout.id, groupID: hangout.groupID, name: hangout.name,
-            people: hangout.memberIDs.map(chip),
-            departures: hangout.departures.map { HangoutCard.Departure(person: chip($0.key), leftAt: $0.value) },
-            since: hangout.since, latitude: hangout.latitude, longitude: hangout.longitude,
-            includesMe: hangout.includesMe, colors: palette.colors,
-            lockStatus: hangout.includesMe ? lockStatus(for: group) : "together now"
-        )
-    }
-
-    private func lockStatus(for group: YoopaGroup?) -> String {
-        guard proximity.blockingAuthorized else { return "Screen Time is off" }
-        if let window = group?.windows.first(where: { $0.contains(.now) }) { return "paused for \(window.label)" }
-        let allowed = group?.agreedApps.count ?? 0
-        return allowed == 0 ? "all apps locked" : "\(allowed) app\(allowed == 1 ? "" : "s") allowed"
-    }
-
-    /// Everyone with a location who isn't already drawn inside a hangout bubble.
+    /// Everyone with a location who isn't already drawn inside the hangout bubble.
     private var friendPins: [FriendPin] {
-        let together = Set(hangoutCards.flatMap { $0.people.map(\.id) })
+        let together = Set(proximity.nearbySince.keys)
         let own = locations.latestLocation
-        return runtime.friends.friends.compactMap { friend in
+        return friends.friends.compactMap { friend in
             guard !together.contains(friend.id), let fix = friend.location,
                   CLLocationCoordinate2DIsValid(CLLocationCoordinate2D(latitude: fix.latitude, longitude: fix.longitude))
             else { return nil }
             return FriendPin(id: friend.id, name: friend.name, latitude: fix.latitude, longitude: fix.longitude,
                              isNearby: (fix.distance(from: own) ?? .infinity) < 500)
         }
-    }
-
-    private var groupRows: [GroupRowModel] {
-        let cards = hangoutCards
-        return groups.groups.map { group in
-            let palette = GroupPalette(id: group.id, isDuo: group.isDuo)
-            let mine = cards.first { $0.groupID == group.id && $0.includesMe }
-            let others = cards.filter { $0.groupID == group.id && !$0.includesMe }
-            let state: GroupRowModel.State
-            if group.isInvited(uid) {
-                state = .invited
-            } else if let live = mine ?? others.first {
-                state = .live(hangoutID: live.id)
-            } else {
-                state = .idle
-            }
-            return GroupRowModel(id: group.id, name: group.name,
-                                 subtitle: subtitle(for: group, mine: mine, others: others),
-                                 palette: palette.colors, variant: palette.variant, state: state)
-        }
-    }
-
-    private func subtitle(for group: YoopaGroup, mine: HangoutCard?, others: [HangoutCard]) -> String {
-        let count = group.memberIDs.count
-        let size = group.isDuo ? "Duo" : "\(count) people"
-        if group.isInvited(uid) {
-            return "Invited by \(Initials.firstName(group.name(of: group.owner))) · \(size)"
-        }
-        if mine != nil { return "\(size) · together right now" }
-        if let other = others.first { return "\(size) · \(other.people.count) together now" }
-        if let window = group.windows.first(where: { $0.contains(.now) }) { return "\(size) · paused during \(window.label)" }
-        if group.isDuo, let other = group.memberIDs.first(where: { $0 != uid }) {
-            return "Duo · with \(Initials.firstName(group.name(of: other)))"
-        }
-        let invited = group.invitedIDs.count
-        return invited > 0 ? "\(size) · \(invited) invited" : size
     }
 
     private var handle: String {
@@ -333,23 +218,14 @@ struct MainShell: View {
             runtime.accountError = error.localizedDescription
         }
     }
-
-    private func run(_ operation: @escaping @MainActor () async throws -> Void) {
-        Task {
-            do {
-                try await operation()
-            } catch {
-                groups.actionError = (error as? FriendsError)?.errorDescription ?? "Could not complete the request."
-            }
-        }
-    }
 }
 
-/// Accepting a `yoopa://friend/…` invite, unchanged from FriendsSections but available on every screen.
+/// Accepting a `yoopa://friend/…` invite (QR code, shared link or pasted link) from any screen.
 private struct FriendInviteAcceptance: ViewModifier {
     let manager: FriendsManager
     let uid: String
     @Binding var pendingInvite: FriendInvite?
+    var onAccepted: () -> Void = {}
     @State private var invitePreview: InvitePreview?
     @State private var isBusy = false
 
@@ -365,20 +241,29 @@ private struct FriendInviteAcceptance: ViewModifier {
                 } catch {
                     guard !Task.isCancelled, invite == pendingInvite else { return }
                     pendingInvite = nil
-                    manager.actionError = "This invite cannot be opened. It may have expired."
+                    if let error = error as? FriendsError, error == .ownInvite {
+                        manager.actionError = error.errorDescription
+                    } else if manager.friends.contains(where: { $0.id == invite.owner }) {
+                        manager.actionError = FriendsError.alreadyFriends.errorDescription
+                    } else {
+                        manager.actionError = "This invite cannot be opened. It may have expired."
+                    }
                 }
             }
-            .confirmationDialog("Accept friend invite?", isPresented: Binding(
+            .confirmationDialog("Add friend?", isPresented: Binding(
                 get: { invitePreview != nil }, set: { if !$0 { invitePreview = nil } }
             ), presenting: invitePreview) { preview in
-                Button("Accept and share location") {
+                Button("Add \(preview.ownerName)") {
                     guard let invite = pendingInvite else { return }
                     pendingInvite = nil
-                    perform { try await manager.accept(invite, ownerName: preview.ownerName, uid: uid) }
+                    perform {
+                        try await manager.accept(invite, ownerName: preview.ownerName, uid: uid)
+                        onAccepted()
+                    }
                 }
                 Button("Cancel", role: .cancel) { pendingInvite = nil }
             } message: { preview in
-                Text("You and \(preview.ownerName) will be able to see each other’s latest location.")
+                Text("You and \(preview.ownerName) will see each other's location. When you're within 50 m, both your phones lock.")
             }
     }
 

@@ -30,7 +30,7 @@ extension Font {
     }
 }
 
-/// Uppercase 13pt section label used above lists ("YOUR GROUPS", "PRIVACY").
+/// Uppercase 13pt section label used above lists ("FRIENDS", "PRIVACY").
 struct SectionLabel: View {
     let title: String
 

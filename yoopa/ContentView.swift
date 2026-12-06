@@ -26,6 +26,8 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
     private(set) var hasPreciseLocation = false
     private(set) var authorizationStatus = CLAuthorizationStatus.notDetermined
     var onSample: (() -> Void)?
+    /// Fires after each successful upload, so friends' locations are pulled right after ours lands.
+    var onUploaded: (() -> Void)?
     var onTrackingChanged: (() -> Void)?
     private(set) var locationUploadStatus = ""
     private(set) var lastLocationUpload: Date?
@@ -39,6 +41,9 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
     private var monitoringSignificantChanges = false
     private var locationUploadGeneration = UUID()
     private var lastLocationUploadAttempt = Date.distantPast
+    /// The public-read check only needs to pass once per account and launch.
+    private var verifiedPrivateAccount: String?
+    static let uploadInterval: TimeInterval = 2
 
     override init() {
         super.init()
@@ -55,6 +60,7 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
         guard account != accountID else { return }
         setLocationUploadsEnabled(false)
         accountID = account
+        verifiedPrivateAccount = nil
         lastLocationUpload = nil
         latestLocation = nil
         guard let account else { return }
@@ -174,6 +180,21 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
         locationDiagnostic = "Location error: \(error.localizedDescription)"
     }
 
+    /// Re-uploads the latest fix when Core Location is quiet (a phone sitting still), keeping it fresh for friends.
+    func uploadLatestIfDue() {
+        guard let location = latestLocation ?? locationManager.location else { return }
+        // Re-stamp a stationary fix so friends don't treat it as stale.
+        let refreshed = abs(location.timestamp.timeIntervalSinceNow) < 30 ? location : CLLocation(
+            coordinate: location.coordinate, altitude: location.altitude,
+            horizontalAccuracy: location.horizontalAccuracy, verticalAccuracy: location.verticalAccuracy,
+            timestamp: .now
+        )
+        if refreshed !== location, latestLocation != nil { latestLocation = refreshed }
+        uploadLocationIfNeeded(refreshed)
+    }
+
+    var isLocationPaused: Bool { accountID != nil && !isUploadingLocation }
+
     func updateLocationUploadPreference(_ enabled: Bool) {
         guard let account = accountID else { return }
         UserDefaults.standard.set(enabled, forKey: accountKey("locationUploadsEnabled", for: account))
@@ -208,7 +229,7 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
                 locationManager.authorizationStatus == .authorizedWhenInUse,
               CLLocationCoordinate2DIsValid(location.coordinate), location.horizontalAccuracy.isFinite,
               location.horizontalAccuracy >= 0, abs(location.timestamp.timeIntervalSinceNow) < 30,
-              Date().timeIntervalSince(lastLocationUploadAttempt) >= 5 else { return }
+              Date().timeIntervalSince(lastLocationUploadAttempt) >= Self.uploadInterval else { return }
 
         guard let databaseURL = FirebaseApp.app()?.options.databaseURL,
               let endpoint = URL(string: databaseURL), endpoint.scheme == "https", endpoint.host != nil,
@@ -233,17 +254,20 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
                 if locationUploadGeneration == generation { locationUploadTask = nil }
             }
             do {
-                // Check the exact record before sending coordinates to a database in test mode.
-                components.queryItems = [URLQueryItem(name: "shallow", value: "true")]
-                guard let accessCheckURL = components.url else { return }
-                let accessCheck = URLRequest(url: accessCheckURL, cachePolicy: .reloadIgnoringLocalCacheData,
-                                             timeoutInterval: 10)
-                let (_, accessResponse) = try await URLSession.shared.data(for: accessCheck)
-                guard !Task.isCancelled, locationUploadGeneration == generation else { return }
-                let accessStatus = (accessResponse as? HTTPURLResponse)?.statusCode
-                guard accessStatus == 401 || accessStatus == 403 else {
-                    locationUploadStatus = "Could not verify private Firebase access. Check the location rules."
-                    return
+                // Check once that the record isn't world-readable before sending coordinates to it.
+                if verifiedPrivateAccount != account {
+                    components.queryItems = [URLQueryItem(name: "shallow", value: "true")]
+                    guard let accessCheckURL = components.url else { return }
+                    let accessCheck = URLRequest(url: accessCheckURL, cachePolicy: .reloadIgnoringLocalCacheData,
+                                                 timeoutInterval: 10)
+                    let (_, accessResponse) = try await URLSession.shared.data(for: accessCheck)
+                    guard !Task.isCancelled, locationUploadGeneration == generation else { return }
+                    let accessStatus = (accessResponse as? HTTPURLResponse)?.statusCode
+                    guard accessStatus == 401 || accessStatus == 403 else {
+                        locationUploadStatus = "Could not verify private Firebase access. Check the location rules."
+                        return
+                    }
+                    verifiedPrivateAccount = account
                 }
 
                 guard let user = Auth.auth().currentUser, user.uid == account else { return }
@@ -269,6 +293,7 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
                 case 200..<300:
                     lastLocationUpload = .now
                     locationUploadStatus = ""
+                    onUploaded?()
                 case 401, 403:
                     locationUploadStatus = "Firebase denied the write. Check the location rules."
                 default:

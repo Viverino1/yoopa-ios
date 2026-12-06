@@ -16,6 +16,8 @@ struct PermissionItem: Identifiable {
 struct PermissionsSheet: View {
     let items: [PermissionItem]
     var message: String?
+    var ghostMode = false
+    var onGhostMode: (Bool) -> Void = { _ in }
     var onDebug: () -> Void = {}
     @Environment(\.dismiss) private var dismiss
 
@@ -40,23 +42,20 @@ struct PermissionsSheet: View {
                 } header: {
                     Text("Permissions")
                 } footer: {
-                    Text(message ?? "Yoopa only locks apps during a hangout everyone agreed to. You can change these anytime.")
+                    Text(message ?? "When a friend is within 50 m, Yoopa alerts you and locks your apps until you part ways.")
                 }
                 .listRowBackground(Color.ypSurface)
 
                 Section("Privacy") {
                     LabeledContent("Who sees me on the map", value: "Friends")
-                    // TODO: data — Ghost mode has no behavior yet; the switch stays off.
-                    Toggle(isOn: .constant(false)) {
+                    Toggle(isOn: Binding(get: { ghostMode }, set: { onGhostMode($0) })) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Ghost mode")
-                            Text("Hide from the map for now")
+                            Text("Stop sharing your location. Hangouts won't start.")
                                 .font(.ui(12))
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .disabled(true)
-                    .accessibilityHint("Not available yet")
                 }
                 .listRowBackground(Color.ypSurface)
 
@@ -88,7 +87,7 @@ struct PermissionsSheet: View {
             PermissionsSheet(items: [
                 PermissionItem(id: "st", title: "Screen Time", subtitle: "Locks apps during hangouts",
                                systemImage: "hourglass", color: .ypOrange, isOn: true, onToggle: { _ in }),
-                PermissionItem(id: "loc", title: "Location", subtitle: "Always & Precise, finds your group",
+                PermissionItem(id: "loc", title: "Location", subtitle: "Always & Precise, finds friends within 50 m",
                                systemImage: "location.fill", color: .ypTeal, isOn: true, onToggle: { _ in }),
                 PermissionItem(id: "n", title: "Notifications", subtitle: "Alerts when friends are nearby",
                                systemImage: "bell.badge.fill", color: .ypPink, isOn: false, onToggle: { _ in }),

@@ -6,10 +6,48 @@ import Observation
 import UserNotifications
 import UIKit
 
+/// The hangout you're in right now: you plus every friend within 50 m.
+struct Hangout: Equatable {
+    struct Person: Equatable {
+        let id: String
+        let name: String
+        let since: Date
+    }
+
+    /// Friends present, longest-present first.
+    var people: [Person]
+    /// Friends who were here earlier in this hangout and have since moved away.
+    var departures: [String: (name: String, at: Date)]
+    /// When the longest-present friend arrived.
+    var since: Date
+    var latitude: Double
+    var longitude: Double
+
+    static func == (lhs: Hangout, rhs: Hangout) -> Bool {
+        lhs.people == rhs.people && lhs.since == rhs.since && lhs.latitude == rhs.latitude
+            && lhs.longitude == rhs.longitude
+            && lhs.departures.mapValues(\.at) == rhs.departures.mapValues(\.at)
+    }
+}
+
+/// A finished hangout, kept on this phone for the profile stats.
+nonisolated struct HangoutRecord: Codable, Identifiable, Equatable, Sendable {
+    var id: Double { start }
+    let start: Double
+    let end: Double
+    let names: [String]
+
+    var duration: TimeInterval { end - start }
+}
+
+/// Decides who's within 50 m, alerts, locks every app while anyone is, and drives the Live Activity.
 @Observable
 @MainActor
 final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
+    /// Friend ID → when they came within 50 m.
     private(set) var nearbySince: [String: Date] = [:]
+    private(set) var hangout: Hangout?
+    private(set) var history: [HangoutRecord] = []
     private(set) var settingMessage: String?
     private(set) var alertsEnabled = false {
         didSet { if oldValue != alertsEnabled { onPermissionsChanged?() } }
@@ -17,29 +55,38 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
     private(set) var blockingAuthorized = false {
         didSet { if oldValue != blockingAuthorized { onPermissionsChanged?() } }
     }
+    /// Apps are unlocked until the current hangout ends ("Leave early").
+    private(set) var unlockedForCurrentHangout = false
     var onPermissionsChanged: (() -> Void)?
-    /// Group hangouts you're part of right now. Apps lock only during these.
-    private(set) var hangouts: [GroupHangout] = []
-    private var hangoutGroups: [YoopaGroup] = []
-    /// This phone's apps for each agreed group app, keyed "groupID/appID". App tokens can't be shared
-    /// between people, so each member links the group's agreed names to their own apps.
-    private var linkedApps: [String: FamilyActivitySelection] = [:]
+
     private let shields = ManagedSettingsStore(named: .init("yoopa-proximity"))
     private var previousState: ProximityActivityAttributes.ContentState?
     private var lastActivityUpdate = Date.distantPast
     private var currentActivity: Activity<ProximityActivityAttributes>?
     private var activityTask: Task<Void, Never>?
     private var accountID: String?
-    private var confirmedNearby: Set<String> = []
+    /// Last time each nearby friend was confirmed, so a missed reading doesn't end the hangout.
+    private var lastSeen: [String: Date] = [:]
+    private var names: [String: String] = [:]
+    /// nil until the first apply, so a lock left over from a previous launch is cleared once.
+    private var shieldsApplied: Bool?
+
+    /// How long a friend can go without a fresh nearby reading before they count as gone.
+    static let gracePeriod: TimeInterval = 45
+    nonisolated static let enterDistance: Double = 50
+    nonisolated static let exitDistance: Double = 60
 
     var usesBackgroundLocation: Bool {
         alertsEnabled || blockingAuthorized
     }
 
+    var appsLocked: Bool {
+        hangout != nil && blockingAuthorized && !unlockedForCurrentHangout
+    }
+
     override init() {
         super.init()
         blockingAuthorized = AuthorizationCenter.shared.authorizationStatus == .approved
-        shields.clearAllSettings()
         UNUserNotificationCenter.current().delegate = self
     }
 
@@ -47,11 +94,12 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
         blockingAuthorized = AuthorizationCenter.shared.authorizationStatus == .approved
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         alertsEnabled = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+        applyShields()
     }
 
     func enableAlerts() async {
         do {
-            alertsEnabled = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+            alertsEnabled = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
             settingMessage = alertsEnabled ? nil : "Allow notifications in Settings to receive proximity alerts."
         } catch {
             settingMessage = "Could not enable proximity alerts."
@@ -66,213 +114,199 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
             applyShields()
         } catch {
             blockingAuthorized = AuthorizationCenter.shared.authorizationStatus == .approved
+#if targetEnvironment(simulator)
+            settingMessage = "Screen Time app blocking only works on a real iPhone."
+#else
             settingMessage = "Screen Time authorization is unavailable."
+#endif
         }
     }
 
-    // MARK: Group allowed apps on this phone
-
-    func linkedSelection(groupID: String, appID: String) -> FamilyActivitySelection? {
-        linkedApps["\(groupID)/\(appID)"]
-    }
-
-    /// Saves which of this phone's apps match an agreed group app. Returns false if the selection is invalid.
-    @discardableResult
-    func linkApp(groupID: String, appID: String, selection: FamilyActivitySelection) -> Bool {
-        guard selection.categoryTokens.isEmpty, selection.webDomainTokens.isEmpty,
-              (1...5).contains(selection.applicationTokens.count) else {
-            settingMessage = "Choose 1 to 5 individual apps for this name."
-            return false
-        }
-        linkedApps["\(groupID)/\(appID)"] = selection
-        saveLinkedApps()
-        settingMessage = nil
+    /// Unlocks apps until everyone currently here has left.
+    func leaveEarly() {
+        guard hangout != nil else { return }
+        unlockedForCurrentHangout = true
         applyShields()
-        return true
+        previousState = nil
+        if let hangout { syncLiveActivity(state(for: hangout), staleDate: nil, now: .now) }
     }
 
-    func unlinkApp(groupID: String, appID: String) {
-        linkedApps["\(groupID)/\(appID)"] = nil
-        saveLinkedApps()
-        applyShields()
-    }
-
-    private func linkedAppsKey(for uid: String) -> String { "groupLinkedApps.\(uid)" }
-
-    private func saveLinkedApps() {
-        guard let accountID, let data = try? JSONEncoder().encode(linkedApps) else { return }
-        UserDefaults.standard.set(data, forKey: linkedAppsKey(for: accountID))
-    }
+    // MARK: Account and persistence
 
     func setAccount(_ uid: String?) {
         guard uid != accountID else { return }
         accountID = uid
-        confirmedNearby = uid.map {
-            Set(UserDefaults.standard.stringArray(forKey: confirmationKey(for: $0)) ?? [])
-        } ?? []
-        linkedApps = uid.flatMap { UserDefaults.standard.data(forKey: linkedAppsKey(for: $0)) }
-            .flatMap { try? JSONDecoder().decode([String: FamilyActivitySelection].self, from: $0) } ?? [:]
-        clearProximity()
-    }
-
-    private func confirmationKey(for uid: String) -> String {
-        "confirmedNearby.\(uid)"
-    }
-
-    func update(friends: [Friend], own: CLLocation?, enabled: Bool, groups: [YoopaGroup], now: Date = .now) {
-        guard enabled, let accountID, let own, valid(own.timestamp, at: now),
-              (0...100).contains(own.horizontalAccuracy) else {
-            clearProximity()
-            return
-        }
-
-        var confirmed = confirmedNearby
-        var sessions: [String: Date] = [:]
-        var candidates: [(friend: Friend, distance: Double, since: Date?, expiresAt: Date)] = []
-        for friend in friends {
-            guard let fix = friend.location else { continue }
-            let updatedAt = Date(timeIntervalSince1970: fix.updatedAt)
-            guard valid(updatedAt, at: now), (0...100).contains(fix.accuracy),
-                  let distance = fix.distance(from: own), distance.isFinite else { continue }
-
-            // Keep the last confirmed state across missed readings without keeping shields active.
-            if own.horizontalAccuracy <= 25, fix.accuracy <= 25 {
-                let wasNearby = confirmed.contains(friend.id)
-                let isNearby = Self.isNearby(distance: distance, previouslyNearby: wasNearby)
-                if isNearby {
-                    sessions[friend.id] = nearbySince[friend.id] ?? now
-                    if confirmed.insert(friend.id).inserted { notify("\(friend.name) is nearby") }
-                } else if confirmed.remove(friend.id) != nil {
-                    notify("\(friend.name) left proximity")
-                }
-            }
-            if distance <= 500 {
-                let expiresAt = min(own.timestamp, updatedAt).addingTimeInterval(30)
-                candidates.append((friend, distance, sessions[friend.id], expiresAt))
-            }
-        }
-        if confirmed != confirmedNearby {
-            confirmedNearby = confirmed
-            UserDefaults.standard.set(confirmed.sorted(), forKey: confirmationKey(for: accountID))
-        }
-        nearbySince = sessions
-        updateHangouts(groups: groups, own: own, accountID: accountID, now: now)
-        applyShields(now: now)
-
-        if let hangout = hangouts.min(by: { ($0.since, $0.id) < ($1.since, $1.id) }) {
-            let names = hangout.memberIDs.filter { $0 != accountID }
-                .map { Self.firstName(hangout.memberNames[$0] ?? "Friend") }
-                .joined(separator: ", ")
-            let state = ProximityActivityAttributes.ContentState(friendName: "\(hangout.name) · \(names)",
-                                                                 distanceMeters: 0, togetherSince: hangout.since)
-            let present = Set(hangout.memberIDs)
-            let staleDate = candidates.filter { present.contains($0.friend.id) }.map(\.expiresAt).min()
-            syncLiveActivity(state, staleDate: staleDate, now: now)
-            return
-        }
-
-        let together = candidates.compactMap { candidate -> (name: String, id: String, since: Date, expiresAt: Date)? in
-            guard let since = candidate.since else { return nil }
-            return (Self.firstName(candidate.friend.name), candidate.friend.id, since, candidate.expiresAt)
-        }.sorted { ($0.since, $0.name, $0.id) < ($1.since, $1.name, $1.id) }
-
-        if let longest = together.first {
-            let names = together.map(\.name).joined(separator: ", ")
-            let state = ProximityActivityAttributes.ContentState(friendName: names, distanceMeters: 0,
-                                                                 togetherSince: longest.since)
-            syncLiveActivity(state, staleDate: together.map(\.expiresAt).min(), now: now)
-        } else if let closest = candidates.min(by: { ($0.distance, $0.friend.id) < ($1.distance, $1.friend.id) }) {
-            let state = ProximityActivityAttributes.ContentState(friendName: Self.firstName(closest.friend.name),
-                                                                 distanceMeters: Int(closest.distance.rounded()),
-                                                                 togetherSince: nil)
-            syncLiveActivity(state, staleDate: closest.expiresAt, now: now)
-        } else {
-            syncLiveActivity(nil, staleDate: nil, now: now)
-        }
-    }
-
-    private static func firstName(_ name: String) -> String {
-        name.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? "Friend"
-    }
-
-    /// A group hangout is you plus any joined members of the same group who are confirmed nearby.
-    private func updateHangouts(groups: [YoopaGroup], own: CLLocation, accountID: String, now: Date) {
-        var next: [GroupHangout] = []
-        var active: [YoopaGroup] = []
-        for group in groups where group.isJoined(accountID) {
-            let present = group.joinedIDs.filter { $0 != accountID && nearbySince[$0] != nil }
-            guard !present.isEmpty else { continue }
-            let previous = hangouts.first { $0.groupID == group.id }
-            var departures = previous?.departures ?? [:]
-            for memberID in previous?.memberIDs ?? [] where memberID != accountID && !present.contains(memberID) {
-                if departures[memberID] == nil { departures[memberID] = now }
-            }
-            for memberID in present { departures[memberID] = nil }
-            let ids = [accountID] + present
-            next.append(GroupHangout(
-                id: group.id, groupID: group.id, name: group.name, memberIDs: ids,
-                memberNames: Dictionary(uniqueKeysWithValues: (ids + departures.keys).map { ($0, group.name(of: $0)) }),
-                since: previous?.since ?? now, includesMe: true, departures: departures,
-                latitude: own.coordinate.latitude, longitude: own.coordinate.longitude
-            ))
-            active.append(group)
-        }
-        hangoutGroups = active
-        if next != hangouts { hangouts = next }
-    }
-
-    /// Whether your apps are locked for this hangout right now (for status text).
-    func isLocking(groupID: String, now: Date = .now) -> Bool {
-        blockingAuthorized && restrictingGroups(now: now).contains { $0.id == groupID }
-    }
-
-    private func restrictingGroups(now: Date) -> [YoopaGroup] {
-        hangoutGroups.filter { !$0.isInNoLockWindow(at: now) }
-    }
-
-    private func allowedTokens(for group: YoopaGroup) -> Set<ApplicationToken> {
-        group.agreedApps.reduce(into: Set<ApplicationToken>()) { tokens, app in
-            tokens.formUnion(linkedApps["\(group.id)/\(app.id)"]?.applicationTokens ?? [])
-        }
-    }
-
-    private func clearProximity() {
         nearbySince = [:]
-        hangouts = []
-        hangoutGroups = []
-        shields.clearAllSettings()
+        lastSeen = [:]
+        hangout = nil
+        unlockedForCurrentHangout = false
+        history = []
+        if let uid {
+            // Restore an in-progress hangout so the timer survives relaunches.
+            if let saved = UserDefaults.standard.dictionary(forKey: key("nearbySince", uid)) as? [String: Double] {
+                nearbySince = saved.mapValues { Date(timeIntervalSince1970: $0) }
+                lastSeen = nearbySince.mapValues { _ in Date.now }
+            }
+            names = UserDefaults.standard.dictionary(forKey: key("nearbyNames", uid)) as? [String: String] ?? [:]
+            if let data = UserDefaults.standard.data(forKey: key("hangoutHistory", uid)),
+               let records = try? JSONDecoder().decode([HangoutRecord].self, from: data) {
+                history = records
+            }
+        }
+        applyShields()
         syncLiveActivity(nil, staleDate: nil, now: .now)
     }
 
+    private func key(_ name: String, _ uid: String) -> String { "\(name).\(uid)" }
+
+    private func persistNearby() {
+        guard let accountID else { return }
+        UserDefaults.standard.set(nearbySince.mapValues(\.timeIntervalSince1970), forKey: key("nearbySince", accountID))
+        UserDefaults.standard.set(names, forKey: key("nearbyNames", accountID))
+    }
+
+    private func record(_ ended: Hangout, end: Date) {
+        guard let accountID, end.timeIntervalSince(ended.since) >= 60 else { return }
+        let names = (ended.people.map(\.name) + ended.departures.values.map(\.name))
+        history.insert(HangoutRecord(start: ended.since.timeIntervalSince1970, end: end.timeIntervalSince1970,
+                                     names: Array(Set(names)).sorted()), at: 0)
+        history = Array(history.prefix(200))
+        if let data = try? JSONEncoder().encode(history) {
+            UserDefaults.standard.set(data, forKey: key("hangoutHistory", accountID))
+        }
+    }
+
+    // MARK: Proximity
+
+    /// Called after every upload/pull. `own` is this phone's latest fix.
+    func update(friends: [Friend], own: CLLocation?, enabled: Bool, now: Date = .now) {
+        guard enabled, accountID != nil else {
+            endHangout(now: now, notifyLeaves: false)
+            return
+        }
+        let ownValid = own.map { valid($0.timestamp, at: now) && (0...100).contains($0.horizontalAccuracy) } ?? false
+
+        var next = nearbySince
+        let previous = Set(nearbySince.keys)
+        let friendIDs = Set(friends.map(\.id))
+
+        if let own, ownValid {
+            for friend in friends {
+                guard let fix = friend.location else { continue }
+                let updatedAt = Date(timeIntervalSince1970: fix.updatedAt)
+                guard valid(updatedAt, at: now), (0...100).contains(fix.accuracy),
+                      let distance = fix.distance(from: own), distance.isFinite else { continue }
+                if Self.isNearby(distance: distance, previouslyNearby: next[friend.id] != nil) {
+                    if next[friend.id] == nil { next[friend.id] = now }
+                    lastSeen[friend.id] = now
+                    names[friend.id] = friend.name
+                } else {
+                    next[friend.id] = nil
+                    lastSeen[friend.id] = nil
+                }
+            }
+        }
+        // Drop removed friends and anyone without a fresh nearby reading for the grace period.
+        for id in next.keys where !friendIDs.contains(id)
+            || now.timeIntervalSince(lastSeen[id] ?? .distantPast) > Self.gracePeriod {
+            next[id] = nil
+            lastSeen[id] = nil
+        }
+
+        let arrived = Set(next.keys).subtracting(previous)
+        let left = previous.subtracting(next.keys)
+        nearbySince = next
+
+        if !arrived.isEmpty {
+            let arrivedNames = arrived.compactMap { names[$0] }.map(Self.firstName).sorted()
+            notify(title: ListFormatter.localizedString(byJoining: arrivedNames) + (arrived.count == 1 ? " is nearby" : " are nearby"),
+                   body: blockingAuthorized ? "You're together. Your apps are locked until you part ways." : "You're together. Put the phone down!")
+        }
+        if !left.isEmpty, !next.isEmpty {
+            let leftNames = left.compactMap { names[$0] }.map(Self.firstName).sorted()
+            notify(title: ListFormatter.localizedString(byJoining: leftNames) + " left", body: nil)
+        }
+
+        if next.isEmpty {
+            endHangout(now: now, notifyLeaves: !left.isEmpty)
+        } else {
+            let people = next.map { Hangout.Person(id: $0.key, name: names[$0.key] ?? "Friend", since: $0.value) }
+                .sorted { ($0.since, $0.name) < ($1.since, $1.name) }
+            var departures = hangout?.departures ?? [:]
+            for id in left { departures[id] = (names[id] ?? "Friend", now) }
+            for id in next.keys { departures[id] = nil }
+            let coordinate = own?.coordinate ?? CLLocationCoordinate2D(latitude: hangout?.latitude ?? 0,
+                                                                         longitude: hangout?.longitude ?? 0)
+            let updated = Hangout(people: people, departures: departures, since: people[0].since,
+                                  latitude: coordinate.latitude, longitude: coordinate.longitude)
+            if updated != hangout { hangout = updated }
+            let stale = ownValid ? nil : now.addingTimeInterval(Self.gracePeriod)
+            syncLiveActivity(state(for: updated), staleDate: stale, now: now)
+        }
+        if next != [:] || !previous.isEmpty { persistNearby() }
+        applyShields()
+    }
+
+    private func endHangout(now: Date, notifyLeaves: Bool) {
+        if let ended = hangout {
+            record(ended, end: now)
+            if notifyLeaves, now.timeIntervalSince(ended.since) >= 60 { notify(title: "Hangout over", body: "Together for \(Elapsed.short(since: ended.since, now: now)). Apps unlocked.") }
+        }
+        if !nearbySince.isEmpty { nearbySince = [:] }
+        lastSeen = [:]
+        if hangout != nil { hangout = nil }
+        unlockedForCurrentHangout = false
+        persistNearby()
+        applyShields()
+        syncLiveActivity(nil, staleDate: nil, now: now)
+    }
+
+    private func state(for hangout: Hangout) -> ProximityActivityAttributes.ContentState {
+        ProximityActivityAttributes.ContentState(
+            friendNames: hangout.people.map { Self.firstName($0.name) }.joined(separator: ", "),
+            friendCount: hangout.people.count,
+            togetherSince: hangout.since,
+            appsLocked: appsLocked
+        )
+    }
+
+    static func firstName(_ name: String) -> String {
+        name.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? "Friend"
+    }
+
     nonisolated static func isNearby(distance: Double, previouslyNearby: Bool) -> Bool {
-        distance < (previouslyNearby ? 60 : 50)
+        distance < (previouslyNearby ? exitDistance : enterDistance)
     }
 
     private func valid(_ date: Date, at now: Date) -> Bool {
         let age = now.timeIntervalSince(date)
-        return age >= -5 && age < 30
+        return age >= -10 && age < 60
     }
 
-    /// Locks only while you're in a group hangout. Groups inside a no-lock window add no restriction,
-    /// so the lock lifts only when every active group is in one. With several restricting groups,
-    /// only apps every one of them allows stay open.
-    private func applyShields(now: Date = .now) {
-        let restricting = restrictingGroups(now: now)
-        guard !restricting.isEmpty, AuthorizationCenter.shared.authorizationStatus == .approved else {
+    // MARK: App blocking
+
+    /// While at least one friend is within 50 m, every app is shielded.
+    private func applyShields() {
+        let lock = appsLocked && AuthorizationCenter.shared.authorizationStatus == .approved
+        // Touch ManagedSettings only when the state changes; it is slow and runs every few seconds.
+        guard lock != shieldsApplied else { return }
+        shieldsApplied = lock
+        if lock {
+            shields.shield.applications = nil
+            shields.shield.applicationCategories = .all()
+            shields.shield.webDomainCategories = .all()
+        } else {
             shields.clearAllSettings()
-            return
         }
-        let allowed = restricting.dropFirst().reduce(allowedTokens(for: restricting[0])) {
-            $0.intersection(allowedTokens(for: $1))
-        }
-        shields.shield.applications = nil
-        shields.shield.applicationCategories = .all(except: allowed)
     }
 
-    private func notify(_ title: String) {
+    // MARK: Notifications
+
+    private func notify(title: String, body: String?) {
         guard alertsEnabled else { return }
         let content = UNMutableNotificationContent()
         content.title = title
+        if let body { content.body = body }
         content.sound = .default
         content.interruptionLevel = .timeSensitive
         Task {
@@ -282,8 +316,16 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .sound, .list]
+    }
+
+    // MARK: Live Activity
+
     private func syncLiveActivity(_ state: ProximityActivityAttributes.ContentState?, staleDate: Date?, now: Date) {
-        if state == previousState && now.timeIntervalSince(lastActivityUpdate) < 10 { return }
+        if state == previousState && now.timeIntervalSince(lastActivityUpdate) < 15 { return }
         previousState = state
         lastActivityUpdate = now
         let previousTask = activityTask
@@ -296,7 +338,8 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
                 if let activity = currentActivity ?? Activity<ProximityActivityAttributes>.activities.first {
                     currentActivity = activity
                     await activity.update(content)
-                } else if UIApplication.shared.applicationState == .active {
+                } else {
+                    // Starting one from the background can fail; retry on the next update.
                     currentActivity = try? Activity.request(attributes: ProximityActivityAttributes(), content: content)
                     if currentActivity == nil { lastActivityUpdate = .distantPast }
                 }
@@ -307,11 +350,5 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
                 }
             }
         }
-    }
-
-    nonisolated func userNotificationCenter(
-        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
-    ) async -> UNNotificationPresentationOptions {
-        [.banner, .sound]
     }
 }

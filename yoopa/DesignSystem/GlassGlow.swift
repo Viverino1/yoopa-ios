@@ -214,8 +214,8 @@ extension GlowLayout {
     }
 }
 
-/// Stable per-group colors so a group looks the same on the map, in lists and on the Live screen.
-struct GroupPalette {
+/// Stable per-hangout colors so a hangout looks the same on the map, in lists and on the Live screen.
+struct GlowPalette {
     let colors: [Color]
     let variant: Int
 

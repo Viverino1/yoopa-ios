@@ -1,10 +1,12 @@
 import SwiftUI
 
-/// Profile: avatar with GlassGlow halo, stats, recent hangouts and sign out.
+/// Profile: avatar with GlassGlow halo, stats from your saved hangouts, recent hangouts and sign out.
 struct ProfileScreen: View {
     let name: String
     let handle: String
-    let groupCount: Int
+    var photoURL: URL?
+    let friendCount: Int
+    var history: [HangoutRecord] = []
     var onSettings: () -> Void = {}
     var onSignOut: () -> Void = {}
 
@@ -25,15 +27,20 @@ struct ProfileScreen: View {
             }
 
             Section("Recent hangouts") {
-                // TODO: data — hangout history isn't saved; these rows are placeholders.
-                ForEach(PlaceholderData.recentHangouts) { hangout in
+                if history.isEmpty {
+                    Text("Hangouts with friends show up here once you've been together for a minute or more.")
+                        .font(.ui(14))
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(history.prefix(10)) { hangout in
                     LabeledContent {
-                        Text(hangout.duration)
+                        Text(Elapsed.short(since: Date(timeIntervalSince1970: hangout.start),
+                                           now: Date(timeIntervalSince1970: hangout.end)))
                             .font(.ui(15, .semibold))
                             .foregroundStyle(.ypText)
                     } label: {
-                        Text(hangout.name)
-                        Text(hangout.detail)
+                        Text(hangout.names.map { Initials.firstName($0) }.joined(separator: ", "))
+                        Text(Date(timeIntervalSince1970: hangout.start).formatted(.relative(presentation: .named)))
                     }
                 }
             }
@@ -55,7 +62,7 @@ struct ProfileScreen: View {
         .confirmationDialog("Sign out of Yoopa?", isPresented: $confirmingSignOut, titleVisibility: .visible) {
             Button("Sign out", role: .destructive, action: onSignOut)
         } message: {
-            Text("Your apps won't lock for your groups until you sign back in.")
+            Text("Friends won't see you and your apps won't lock until you sign back in.")
         }
     }
 
@@ -63,8 +70,8 @@ struct ProfileScreen: View {
         VStack(spacing: 10) {
             ZStack {
                 GlassGlow(Circle(), size: CGSize(width: 104, height: 104), layout: .halo(), clipsGlow: false)
-                AvatarView(initials: Initials.from(name), size: 92, font: .unbounded(28),
-                           decoration: .ring(.white.opacity(0.9), width: 3))
+                ProfilePhoto(url: photoURL, initials: Initials.from(name), size: 92)
+                    .overlay { Circle().stroke(.white.opacity(0.9), lineWidth: 3).padding(-1.5) }
             }
             .frame(width: 104, height: 104)
             .padding(.top, 8)
@@ -74,8 +81,7 @@ struct ProfileScreen: View {
                     .font(.unbounded(22))
                     .foregroundStyle(.ypText)
                     .accessibilityAddTraits(.isHeader)
-                // TODO: data — the community count is a placeholder.
-                Text("\(handle) · \(groupCount == 1 ? "1 group" : "\(groupCount) groups") · \(PlaceholderData.communityCount) communities")
+                Text("\(handle) · \(friendCount == 1 ? "1 friend" : "\(friendCount) friends")")
                     .font(.ui(14))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -85,16 +91,28 @@ struct ProfileScreen: View {
 
     private var stats: some View {
         Grid(horizontalSpacing: 8, verticalSpacing: 8) {
-            // TODO: data — all four stats are placeholders; see PlaceholderData.
             GridRow {
-                ProfileStat(label: "Hangouts", value: "\(PlaceholderData.totalHangouts)", color: .ypOrange)
-                ProfileStat(label: "Hours phone-free", value: "\(PlaceholderData.hoursPhoneFree)h", color: .ypText)
+                ProfileStat(label: "Hangouts", value: "\(history.count)", color: .ypOrange)
+                ProfileStat(label: "Hours phone-free", value: hours, color: .ypText)
             }
             GridRow {
-                ProfileStat(label: "Events attended", value: "\(PlaceholderData.eventsAttended)", color: .ypTeal)
-                ProfileStat(label: "Events organized", value: "\(PlaceholderData.eventsOrganized)", color: .ypPink)
+                ProfileStat(label: "Friends", value: "\(friendCount)", color: .ypTeal)
+                ProfileStat(label: "Longest hangout", value: longest, color: .ypPink)
             }
         }
+    }
+}
+
+extension ProfileScreen {
+    private var hours: String {
+        let total = history.reduce(0) { $0 + $1.duration } / 3600
+        if total == 0 { return "0h" }
+        return total < 10 ? "\(total.formatted(.number.precision(.fractionLength(1))))h" : "\(Int(total))h"
+    }
+
+    private var longest: String {
+        guard let max = history.map(\.duration).max() else { return "—" }
+        return Elapsed.short(since: .now.addingTimeInterval(-max))
     }
 }
 
@@ -128,7 +146,7 @@ private struct ProfileStat: View {
     TabView {
         Tab("Profile", systemImage: "person.crop.circle.fill") {
             NavigationStack {
-                ProfileScreen(name: "Adit", handle: "@adit", groupCount: 4)
+                ProfileScreen(name: "Adit", handle: "@adit", friendCount: 4)
             }
         }
         Tab("Map", systemImage: "map.fill") { Color.clear }

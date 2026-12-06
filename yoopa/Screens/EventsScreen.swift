@@ -12,7 +12,7 @@ struct EventsScreen: View {
             } header: {
                 Text("Communities")
             } footer: {
-                Text("Events are coming soon. Community hangouts will lock apps the same way your groups do.")
+                Text("Events are coming soon. Community hangouts will lock apps the same way hanging out with friends does.")
             }
             .listRowBackground(Color.ypSurface)
         }

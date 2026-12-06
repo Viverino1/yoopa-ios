@@ -3,7 +3,12 @@ import SwiftUI
 /// Live hangout: the timer orb, who's in or left, a conversation prompt and "Leave early".
 struct LiveHangoutScreen: View {
     let hangout: HangoutCard
+    var appsLocked = false
+    var unlocked = false
+    var onLeaveEarly: () -> Void = {}
     var onClose: () -> Void = {}
+
+    @State private var confirmingLeave = false
 
     @State private var promptIndex = 0
     @State private var showsPrompt = true
@@ -27,7 +32,7 @@ struct LiveHangoutScreen: View {
                         }
                     }
                     if showsPrompt { promptCard }
-                    if hangout.includesMe { leaveEarly }
+                    leaveEarly
                 }
                 .padding(.horizontal, YoopaLayout.horizontalPadding)
                 .padding(.top, 8)
@@ -71,7 +76,7 @@ struct LiveHangoutScreen: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)
                         .contentTransition(.numericText())
-                    Text(hangout.includesMe ? "phones down together" : "together")
+                    Text(appsLocked ? "phones down together" : "together")
                         .font(.ui(14, .medium))
                         .foregroundStyle(.ypOnGlass)
                 }
@@ -84,7 +89,7 @@ struct LiveHangoutScreen: View {
     }
 
     private var members: some View {
-        // Centered when everyone fits; scrolls for bigger groups.
+        // Centered when everyone fits; scrolls when more friends are here.
         ViewThatFits(in: .horizontal) {
             memberRow
             ScrollView(.horizontal) { memberRow }
@@ -178,24 +183,35 @@ struct LiveHangoutScreen: View {
 
     private var leaveEarly: some View {
         VStack(spacing: 6) {
-            // TODO: data — there's no "leave early" logic yet (unlocking one person mid-hangout and telling the group).
-            Button {} label: {
-                Text("Leave early").font(.ui(15, .semibold))
+            if unlocked {
+                Label("Your apps are unlocked until this hangout ends", systemImage: "lock.open.fill")
+                    .font(.ui(14, .medium))
+                    .foregroundStyle(.secondary)
+            } else {
+                Button { confirmingLeave = true } label: {
+                    Text("Leave early").font(.ui(15, .semibold))
+                }
+                .buttonStyle(.glass)
+                .tint(.ypPink)
+                .controlSize(.large)
+                .disabled(!appsLocked)
+                Text(appsLocked ? "Unlocks your apps until everyone here parts ways. Calls still come through."
+                     : "Turn on Screen Time in Settings to lock apps during hangouts.")
+                    .font(.ui(12))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
             }
-            .buttonStyle(.glass)
-            .tint(.ypPink)
-            .controlSize(.large)
-            .disabled(true)
-            .accessibilityHint("Not available yet")
-            Text("The group will see if you leave. Calls still come through.")
-                .font(.ui(12))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+        }
+        .confirmationDialog("Unlock your apps early?", isPresented: $confirmingLeave, titleVisibility: .visible) {
+            Button("Unlock apps", role: .destructive, action: onLeaveEarly)
+            Button("Stay", role: .cancel) {}
+        } message: {
+            Text("Apps lock again the next time a friend is within 50 m.")
         }
     }
 }
 
 #Preview("Live") {
-    LiveHangoutScreen(hangout: .previewCrew)
+    LiveHangoutScreen(hangout: .previewCrew, appsLocked: true)
         .preferredColorScheme(.dark)
 }

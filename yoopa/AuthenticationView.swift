@@ -33,7 +33,7 @@ struct AuthenticationView: View {
                     .foregroundStyle(.ypText)
                     .multilineTextAlignment(.center)
                     .accessibilityAddTraits(.isHeader)
-                Text("When your group is together, Yoopa locks the apps you didn't agree on. Color shows up when people do.")
+                Text("When a friend is within 50 m, Yoopa locks your apps and starts the clock. Color shows up when people do.")
                     .font(.ui(15))
                     .lineSpacing(3)
                     .foregroundStyle(.ypSecondaryText)

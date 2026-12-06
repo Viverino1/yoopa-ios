@@ -1,4 +1,3 @@
-import CoreImage.CIFilterBuiltins
 import CoreLocation
 import FirebaseAuth
 import FirebaseCore
@@ -44,17 +43,21 @@ enum FriendsError: LocalizedError {
     case unavailable
     case rejected
     case shareUnavailable
+    case alreadyFriends
+    case ownInvite
 
     var errorDescription: String? {
         switch self {
         case .unavailable: "Firebase or your sign-in session is unavailable."
         case .rejected: "Firebase denied the request. This request may already exist or be unavailable."
         case .shareUnavailable: "Could not open the share sheet. Try again when Yoopa is active."
+        case .alreadyFriends: "You're already friends."
+        case .ownInvite: "That's your own invite. Share it with a friend instead."
         }
     }
 }
 
-/// Authenticated Realtime Database REST access, shared by friends and groups.
+/// Authenticated Realtime Database REST access, used for friends, invites and locations.
 @MainActor
 struct FriendsDatabase {
     let uid: String
@@ -113,15 +116,53 @@ final class FriendsManager {
     }
     var onLocationsChanged: (() -> Void)?
     private(set) var locationError: String?
+    /// False until the first pull finishes, so screens can show a spinner instead of "no friends".
+    private(set) var hasLoaded = false
+    private(set) var lastPulled: Date?
     var actionError: String?
     private var generation = UUID()
     private var locationRefresh = UUID()
 
+    // MARK: Debug-only simulated friend
+
+    nonisolated static let simulatedID = "debug-simulated-friend"
+    /// A fake friend at a fixed coordinate that re-reports a fresh fix on every pull, for testing a hangout alone.
+    private(set) var simulated: CLLocationCoordinate2D?
+
+    private func simulatedFriends() -> [Friend] {
+#if DEBUG
+        guard let simulated else { return [] }
+        return [Friend(id: Self.simulatedID, name: "Test Friend",
+                       location: FriendLocation(latitude: simulated.latitude, longitude: simulated.longitude,
+                                                accuracy: 5, updatedAt: Date.now.timeIntervalSince1970))]
+#else
+        return []
+#endif
+    }
+
+    /// Places the simulated friend `meters` north of `origin`, or removes it when `origin` is nil.
+    func simulateFriend(near origin: CLLocation?, meters: Double) {
+#if DEBUG
+        guard let origin else {
+            simulated = nil
+            friends.removeAll { $0.id == Self.simulatedID }
+            return
+        }
+        simulated = CLLocationCoordinate2D(latitude: origin.coordinate.latitude + meters / 111_320,
+                                           longitude: origin.coordinate.longitude)
+        friends.removeAll { $0.id == Self.simulatedID }
+        friends += simulatedFriends()
+#endif
+    }
+
     func reset() {
+        simulated = nil
         generation = UUID()
         friends = []
         locationError = nil
         actionError = nil
+        hasLoaded = false
+        lastPulled = nil
     }
 
     func refreshLocations(uid: String) async {
@@ -140,7 +181,7 @@ final class FriendsManager {
             }
             let sorted = people.values.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
             guard !Task.isCancelled, self.generation == generation, locationRefresh == refresh else { return }
-            friends.removeAll { people[$0.id] == nil }
+            friends.removeAll { people[$0.id] == nil && $0.id != Self.simulatedID }
             let locations = await withTaskGroup(of: (Int, FriendLocation?).self) { group in
                 for (index, friend) in sorted.enumerated() {
                     group.addTask {
@@ -155,12 +196,15 @@ final class FriendsManager {
                 return result
             }
             guard !Task.isCancelled, self.generation == generation, locationRefresh == refresh else { return }
-            friends = locations
+            friends = locations + simulatedFriends()
             locationError = nil
+            hasLoaded = true
+            lastPulled = .now
         } catch {
             guard !Task.isCancelled, self.generation == generation, locationRefresh == refresh else { return }
-            friends = []
-            locationError = "Could not refresh friends."
+            // Keep the last good list on a transient failure.
+            hasLoaded = true
+            locationError = "Could not reach Firebase. Retrying…"
         }
     }
 
@@ -174,7 +218,7 @@ final class FriendsManager {
         return records.map { Array($0.values) } ?? []
     }
 
-    func publishProfilePhoto(uid: String) async {
+    func publishProfile(uid: String) async {
         do {
             let database = try await FriendsDatabase.connect(as: uid)
             if let picture = database.picture, URL(string: picture)?.scheme == "https" {
@@ -219,7 +263,7 @@ final class FriendsManager {
     }
 
     func preview(_ invite: FriendInvite, uid: String) async throws -> InvitePreview {
-        guard invite.owner != uid else { throw FriendsError.rejected }
+        guard invite.owner != uid else { throw FriendsError.ownInvite }
         let database = try await FriendsDatabase.connect(as: uid)
         guard let preview = try await database.read(InvitePreview.self, at: invite.path) else {
             throw FriendsError.rejected
@@ -228,6 +272,7 @@ final class FriendsManager {
     }
 
     func accept(_ invite: FriendInvite, ownerName: String, uid: String) async throws {
+        guard !friends.contains(where: { $0.id == invite.owner }) else { throw FriendsError.alreadyFriends }
         let database = try await FriendsDatabase.connect(as: uid)
         _ = try await database.request("friendships/\(invite.owner):\(uid)", method: "PUT", body: [
             "owner": invite.owner, "acceptor": uid, "ownerName": ownerName,
@@ -238,6 +283,13 @@ final class FriendsManager {
     }
 
     func remove(_ friend: Friend, uid: String) async throws {
+#if DEBUG
+        if friend.id == Self.simulatedID {
+            simulated = nil
+            friends.removeAll { $0.id == friend.id }
+            return
+        }
+#endif
         guard let pair = friend.pairID else { throw FriendsError.unavailable }
         let database = try await FriendsDatabase.connect(as: uid)
         _ = try await database.request("friendships/\(pair)", method: "PATCH", body: [
@@ -264,6 +316,13 @@ struct FriendInvite: Identifiable, Equatable {
         self.token = token
     }
 
+    /// Accepts a pasted `yoopa://friend/…` link, with or without surrounding text.
+    init?(text: String) {
+        guard let range = text.range(of: "yoopa://friend/[A-Za-z0-9]+/[a-f0-9]{32}", options: .regularExpression),
+              let url = URL(string: String(text[range])) else { return nil }
+        self.init(url: url)
+    }
+
     init?(url: URL) {
         let parts = url.pathComponents
         guard url.scheme == "yoopa", url.host == "friend", parts.count == 3,
@@ -279,256 +338,17 @@ struct InvitePreview: Decodable {
     let revoked: Bool?
 }
 
-struct FriendsSections: View {
-    let manager: FriendsManager
-    let locationManager: LocationUploadManager
-    let proximity: ProximityMonitor
-    let uid: String
-    @Binding var pendingInvite: FriendInvite?
-    @Binding var qrInvite: FriendInvite?
-    @State private var invitePreview: InvitePreview?
-    @State private var isBusy = false
-    var body: some View {
-        Section("Friends") {
-            if let error = manager.locationError {
-                Text(error).foregroundStyle(.secondary)
-            } else if manager.friends.isEmpty {
-                Text("No friends yet").foregroundStyle(.secondary)
-            }
-            ForEach(manager.friends) { friend in
-                NavigationLink {
-                    FriendDetailsView(manager: manager, locationManager: locationManager, uid: uid, friendID: friend.id)
-                } label: {
-                    HStack {
-                        Text(friend.name)
-                        Spacer()
-                        if proximity.nearbySince[friend.id] != nil {
-                            Text("Nearby").foregroundStyle(.green)
-                        } else if let meters = friend.location?.distance(from: locationManager.latestLocation) {
-                            Text("\(meters, format: .number.precision(.fractionLength(0))) m away")
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Text("Distance unavailable").foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-        }
-
-        Section {
-            Button("Invite friends") {
-                perform { qrInvite = try await manager.reusableInvite(uid: uid) }
-            }
-            .disabled(isBusy)
-        }
-        .task(id: pendingInvite) {
-            invitePreview = nil
-            guard let invite = pendingInvite else { return }
-            do {
-                let preview = try await manager.preview(invite, uid: uid)
-                guard !Task.isCancelled, invite == pendingInvite else { return }
-                invitePreview = preview
-            } catch {
-                guard !Task.isCancelled, invite == pendingInvite else { return }
-                pendingInvite = nil
-                manager.actionError = "This invite cannot be opened. It may have expired."
-            }
-        }
-        .confirmationDialog("Accept friend invite?", isPresented: Binding(
-            get: { invitePreview != nil }, set: { if !$0 { invitePreview = nil } }
-        ), presenting: invitePreview) { preview in
-            Button("Accept and share location") {
-                guard let invite = pendingInvite else { return }
-                pendingInvite = nil
-                perform { try await manager.accept(invite, ownerName: preview.ownerName, uid: uid) }
-            }
-            Button("Cancel", role: .cancel) { pendingInvite = nil }
-        } message: { preview in
-            Text("You and \(preview.ownerName) will be able to see each other’s latest location.")
-        }
-    }
-
-    private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
-        guard !isBusy else { return }
-        isBusy = true
-        Task {
-            defer { isBusy = false }
-            do { try await operation() }
-            catch {
-                guard Auth.auth().currentUser?.uid == uid else { return }
-                manager.actionError = (error as? FriendsError)?.errorDescription ?? "Could not complete the request."
-            }
-        }
-    }
-}
-
-
-private struct FriendDetailsView: View {
-    let manager: FriendsManager
-    let locationManager: LocationUploadManager
-    let uid: String
-    let friendID: String
-    @Environment(\.dismiss) private var dismiss
-    @State private var confirmingRemoval = false
-    @State private var isRemoving = false
-    @State private var removalError: String?
-    @State private var photoURL: URL?
-
-    private var friend: Friend? { manager.friends.first { $0.id == friendID } }
-
-    var body: some View {
-        Form {
-            if let friend {
-                Section {
-                    HStack(spacing: 12) {
-                        ProfilePhoto(url: photoURL, size: 58)
-                        Text(friend.name).font(.headline)
-                    }
-                }
-                Section("Last known location") {
-                    if let location = friend.location {
-                        LabeledContent("Latitude", value: location.latitude.formatted(.number.precision(.fractionLength(6))))
-                        LabeledContent("Longitude", value: location.longitude.formatted(.number.precision(.fractionLength(6))))
-                        LabeledContent("Accuracy", value: "\(location.accuracy.formatted(.number.precision(.fractionLength(0)))) m")
-                        if let meters = location.distance(from: locationManager.latestLocation) {
-                            LabeledContent("Distance", value: "\(meters.formatted(.number.precision(.fractionLength(0)))) m")
-                        }
-                        TimelineView(.periodic(from: .now, by: 1)) { context in
-                            let seconds = max(0, Int(context.date.timeIntervalSince1970 - location.updatedAt))
-                            LabeledContent("Updated", value: "\(seconds)s ago")
-                                .monospacedDigit()
-                        }
-                    } else {
-                        Text("Location unavailable").foregroundStyle(.secondary)
-                    }
-                }
-                Section {
-                    Button("Remove friend", role: .destructive) { confirmingRemoval = true }
-                        .disabled(isRemoving)
-                    if let removalError {
-                        Text(removalError).font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
-            } else {
-                Text("This friendship is no longer available.").foregroundStyle(.secondary)
-            }
-        }
-        .task(id: friend?.id) {
-            guard friend != nil else { photoURL = nil; return }
-            photoURL = await manager.photoURL(for: friendID, uid: uid)
-        }
-        .navigationTitle(friend?.name ?? "Friend")
-        .navigationBarTitleDisplayMode(.inline)
-        .alert("Remove friend?", isPresented: $confirmingRemoval, presenting: friend) { friend in
-            Button("Remove friend", role: .destructive) { remove(friend) }
-            Button("Cancel", role: .cancel) {}
-        } message: { friend in
-            Text("You and \(friend.name) will lose access to each other’s location.")
-        }
-    }
-
-    private func remove(_ friend: Friend) {
-        isRemoving = true
-        removalError = nil
-        Task {
-            defer { isRemoving = false }
-            do {
-                try await manager.remove(friend, uid: uid)
-                dismiss()
-            } catch {
-                removalError = "Could not remove this friend. Try again."
-            }
-        }
-    }
-}
-
-struct InviteQRCodeView: View {
-    let invite: FriendInvite
-    @Environment(\.dismiss) private var dismiss
-    @State private var shareError: String?
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 20) {
-                if let image = qrCode {
-                    Image(uiImage: image)
-                        .interpolation(.none)
-                        .resizable()
-                        .scaledToFit()
-                        .padding(20)
-                        .frame(maxWidth: 280)
-                        .background(.white)
-                        .accessibilityLabel("Yoopa invite QR code")
-                    Text("Invite links expire 12 hours after creation. Anyone who accepts can see your latest location.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("Could not display this QR code.")
-                }
-                Button("Send invite link") {
-                    do {
-                        try sendInviteLink()
-                    } catch {
-                        shareError = error.localizedDescription
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                if let shareError {
-                    Text(shareError).font(.footnote).foregroundStyle(.secondary)
-                }
-            }
-            .padding()
-            .navigationTitle("Invite friends")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                Button("Done") { dismiss() }
-            }
-        }
-    }
-
-    private func sendInviteLink() throws {
-        guard let window = UIApplication.shared.connectedScenes
-            .compactMap({ $0 as? UIWindowScene })
-            .first(where: { $0.activationState == .foregroundActive })?.keyWindow,
-              var presenter = window.rootViewController else {
-            throw FriendsError.shareUnavailable
-        }
-        while let presented = presenter.presentedViewController {
-            guard !presented.isBeingDismissed, !presented.isBeingPresented else {
-                throw FriendsError.shareUnavailable
-            }
-            presenter = presented
-        }
-        guard let sourceView = presenter.viewIfLoaded, sourceView.window != nil else {
-            throw FriendsError.shareUnavailable
-        }
-        let sheet = UIActivityViewController(activityItems: [invite.link], applicationActivities: nil)
-        sheet.popoverPresentationController?.sourceView = sourceView
-        sheet.popoverPresentationController?.sourceRect = CGRect(
-            x: sourceView.bounds.midX, y: sourceView.bounds.midY, width: 1, height: 1
-        )
-        presenter.present(sheet, animated: true)
-    }
-
-    private var qrCode: UIImage? {
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(invite.link.utf8)
-        guard let output = filter.outputImage,
-              let image = CIContext().createCGImage(output, from: output.extent) else { return nil }
-        return UIImage(cgImage: image)
-    }
-}
-
-
 struct ProfilePhoto: View {
     let url: URL?
+    var initials: String = ""
     let size: CGFloat
 
     var body: some View {
         AsyncImage(url: url) { phase in
             if let image = phase.image {
                 image.resizable().scaledToFill()
+            } else if !initials.isEmpty {
+                AvatarView(initials: initials, size: size, font: .ui(size * 0.34, .semibold))
             } else {
                 Image(systemName: "person.crop.circle.fill")
                     .resizable()

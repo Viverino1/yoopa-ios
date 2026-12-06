@@ -1,95 +1,93 @@
 import FirebaseAuth
-import GoogleSignIn
 import SwiftUI
 
-/// The original single-Form UI, kept behind the Debug button in the permissions sidebar.
-/// Deep links, alerts and foreground handling moved to ContentView, so they aren't repeated here.
-/// "Choose apps to allow" is gone because allowed apps are now agreed per group.
+/// Diagnostics behind the Debug button in Settings: upload/pull timing, raw coordinates and per-friend distances.
 struct LegacyDebugView: View {
     @Bindable var runtime: ProximityRuntime
     private var manager: LocationUploadManager { runtime.locations }
-    private var user: FirebaseAuth.User? { runtime.user }
     private var friends: FriendsManager { runtime.friends }
     private var proximity: ProximityMonitor { runtime.proximity }
-    @State private var qrInvite: FriendInvite?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Account") {
-                    if let user {
-                        HStack(spacing: 12) {
-                            ProfilePhoto(url: user.photoURL, size: 48)
-                            VStack(alignment: .leading) {
-                                Text(user.displayName ?? "Yoopa account").font(.headline)
-                                if let email = user.email {
-                                    Text(email).font(.subheadline).foregroundStyle(.secondary)
-                                }
+                if let user = runtime.user {
+                    Section("Account") {
+                        LabeledContent("Name", value: user.displayName ?? "—")
+                        LabeledContent("UID", value: user.uid)
+                            .font(.footnote.monospaced())
+                    }
+                }
+                Section {
+                    Button(manager.isUploadingLocation ? "Pause location updates" : "Resume location updates") {
+                        manager.updateLocationUploadPreference(!manager.isUploadingLocation)
+                    }
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Last upload: \(age(manager.lastLocationUpload, now: context.date))")
+                            Text("Last friend pull: \(age(friends.lastPulled, now: context.date))")
+                        }
+                        .monospacedDigit()
+                    }
+                    if !manager.locationUploadStatus.isEmpty {
+                        Text(manager.locationUploadStatus)
+                    }
+                    if let error = friends.locationError {
+                        Text(error)
+                    }
+                } header: {
+                    Text("Firebase sync")
+                } footer: {
+                    Text("Each upload to locations/{uid} is followed by a pull of every friend's location.")
+                }
+                .font(.footnote)
+
+                Section("Proximity") {
+                    LabeledContent("Friends within 50 m", value: "\(proximity.nearbySince.count)")
+                    LabeledContent("Apps locked", value: proximity.appsLocked ? "Yes" : "No")
+                    LabeledContent("Screen Time", value: proximity.blockingAuthorized ? "Authorized" : "Off")
+                    LabeledContent("Alerts", value: proximity.alertsEnabled ? "On" : "Off")
+                    if let message = proximity.settingMessage {
+                        Text(message).foregroundStyle(.secondary)
+                    }
+                    ForEach(friends.friends) { friend in
+                        LabeledContent(friend.name) {
+                            if let meters = friend.location?.distance(from: manager.latestLocation) {
+                                Text("\(Int(meters.rounded())) m").monospacedDigit()
+                            } else {
+                                Text("—")
                             }
                         }
-                    } else {
-                        AuthenticationView()
                     }
                 }
-                if user != nil {
-                    Section {
-                        Button("Sign out", role: .destructive) {
-                            do {
-                                try Auth.auth().signOut()
-                                GIDSignIn.sharedInstance.signOut()
-                            } catch {
-                                runtime.accountError = error.localizedDescription
-                            }
-                        }
+                .font(.footnote)
+
+#if DEBUG
+                Section {
+                    Button("Simulated friend 20 m away") {
+                        friends.simulateFriend(near: manager.latestLocation, meters: 20)
+                        Task { await runtime.pullToRefresh() }
                     }
-                }
-                if manager.accountID != nil {
-                    Section {
-                        Button(manager.isUploadingLocation ? "Pause location updates" : "Resume location updates") {
-                            manager.updateLocationUploadPreference(!manager.isUploadingLocation)
-                        }
-                        if let lastUpload = manager.lastLocationUpload {
-                            TimelineView(.periodic(from: lastUpload, by: 1)) { context in
-                                let seconds = max(0, Int(context.date.timeIntervalSince(lastUpload)))
-                                Text("Last uploaded \(seconds)s ago")
-                                    .monospacedDigit()
-                            }
-                            .font(.footnote)
-                        }
-                        if !manager.locationUploadStatus.isEmpty {
-                            Text(manager.locationUploadStatus).font(.footnote)
-                        }
-                    } header: {
-                        Text("Firebase location")
-                    } footer: {
-                        Text("Your friends can see your most recent location, even when uploads are off.")
+                    .disabled(manager.latestLocation == nil)
+                    Button("Move simulated friend 300 m away") {
+                        friends.simulateFriend(near: manager.latestLocation, meters: 300)
+                        Task { await runtime.pullToRefresh() }
                     }
-                }
-                if let user, manager.accountID == user.uid {
-                    Section {
-                        if !proximity.blockingAuthorized {
-                            Button("Enable app blocking") { Task { await proximity.enableAppBlocking() } }
-                        }
-                        if !proximity.alertsEnabled {
-                            Button("Enable proximity alerts") { Task { await proximity.enableAlerts() } }
-                        }
-                        if proximity.usesBackgroundLocation && !manager.hasAlwaysLocation {
-                            Button("Allow background location") { manager.requestAlwaysLocation() }
-                        }
-                        if let message = proximity.settingMessage {
-                            Text(message).font(.footnote).foregroundStyle(.secondary)
-                        }
-                    } header: {
-                        Text("Proximity")
-                    } footer: {
-                        Text("Apps lock during group hangouts, except the apps your group agreed on. Always Location and Precise Location help proximity alerts work while your phone is locked.")
+                    .disabled(friends.simulated == nil)
+                    Button("Remove simulated friend", role: .destructive) {
+                        friends.simulateFriend(near: nil, meters: 0)
+                        Task { await runtime.pullToRefresh() }
                     }
-                    FriendsSections(manager: friends, locationManager: manager, proximity: proximity, uid: user.uid,
-                                    pendingInvite: .constant(nil), qrInvite: $qrInvite)
-                        .id(user.uid)
+                    .disabled(friends.simulated == nil)
+                } header: {
+                    Text("Test hangout")
+                } footer: {
+                    Text("Debug builds only. Adds a fake friend so you can try alerts, the Live Activity and the Live screen alone.")
                 }
-                Section("Debug") {
+#endif
+
+                Section("This phone") {
                     Text(manager.locationDiagnostic)
                     Text(manager.coordinatesDiagnostic).monospaced()
                 }
@@ -98,16 +96,16 @@ struct LegacyDebugView: View {
                 .textSelection(.enabled)
             }
             .navigationTitle("Debug")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 Button("Done") { dismiss() }
             }
-            .sheet(item: $qrInvite) { invite in
-                InviteQRCodeView(invite: invite)
-            }
-            .onChange(of: user?.uid) {
-                qrInvite = nil
-            }
             .refreshable { await runtime.pullToRefresh() }
         }
+    }
+
+    private func age(_ date: Date?, now: Date) -> String {
+        guard let date else { return "never" }
+        return "\(max(0, Int(now.timeIntervalSince(date))))s ago"
     }
 }

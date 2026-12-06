@@ -6,63 +6,63 @@ struct YoopaActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: ProximityActivityAttributes.self) { context in
             HStack(alignment: .center, spacing: 12) {
-                Image(systemName: "person.2.fill")
+                Image(systemName: context.state.friendCount > 1 ? "person.3.fill" : "person.2.fill")
                     .font(.title3)
+                    .foregroundStyle(.orange)
                 details(for: context)
+                Spacer(minLength: 0)
+                timer(from: context.state.togetherSince)
+                    .font(.title2.weight(.semibold))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
+            .activityBackgroundTint(Color.black.opacity(0.6))
+            .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             DynamicIsland {
-                DynamicIslandExpandedRegion(.center) {
+                DynamicIslandExpandedRegion(.leading) {
+                    Image(systemName: "person.2.fill")
+                        .font(.title2)
+                        .foregroundStyle(.orange)
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    timer(from: context.state.togetherSince)
+                        .font(.title3.weight(.semibold))
+                }
+                DynamicIslandExpandedRegion(.bottom) {
                     details(for: context)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } compactLeading: {
                 Image(systemName: "person.2.fill")
+                    .foregroundStyle(.orange)
             } compactTrailing: {
-                if context.isStale {
-                    Text("—")
-                } else if let start = context.state.togetherSince {
-                    elapsed(from: start)
-                        .font(.caption2.weight(.semibold))
-                        .frame(width: 48, alignment: .trailing)
-                } else {
-                    Text("\(context.state.distanceMeters) m")
-                        .font(.caption.weight(.semibold))
-                        .monospacedDigit()
-                }
+                timer(from: context.state.togetherSince)
+                    .font(.caption2.weight(.semibold))
+                    .frame(maxWidth: 52)
             } minimal: {
                 Image(systemName: "person.2.fill")
+                    .foregroundStyle(.orange)
             }
         }
     }
 
     private func details(for context: ActivityViewContext<ProximityActivityAttributes>) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(context.isStale ? "Location update delayed" : context.state.friendName)
+        VStack(alignment: .leading, spacing: 4) {
+            Text(context.state.friendNames)
                 .font(.headline)
                 .lineLimit(2)
-            if !context.isStale {
-                if let start = context.state.togetherSince {
-                    Text("\(elapsed(from: start)) together")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("\(context.state.distanceMeters) m away")
-                        .font(.subheadline)
-                        .monospacedDigit()
-                }
-            }
+            Text(context.isStale ? "Location update delayed"
+                 : context.state.appsLocked ? "Together · apps locked" : "Together")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
         }
     }
 
-    private func elapsed(from start: Date) -> Text {
-        Text(.durationOffset(to: start), format: Duration.UnitsFormatStyle(
-            allowedUnits: [.hours, .minutes, .seconds],
-            width: .narrow,
-            maximumUnitCount: 1,
-            fractionalPart: .hide(rounded: .towardZero)
-        ))
-        .monospacedDigit()
+    /// Counts up live on the Lock Screen without app updates.
+    private func timer(from start: Date) -> some View {
+        Text(timerInterval: start...Date.distantFuture, countsDown: false)
+            .monospacedDigit()
+            .multilineTextAlignment(.trailing)
     }
 }

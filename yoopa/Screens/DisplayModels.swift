@@ -11,28 +11,51 @@ struct PersonChip: Identifiable, Hashable {
     var firstName: String { isMe ? "You" : Initials.firstName(name) }
 }
 
-/// One live hangout on the map, in "Active now" and on the Live screen.
+/// The live hangout as the map, Friends tab and Live screen draw it.
 struct HangoutCard: Identifiable, Equatable {
     struct Departure: Equatable, Hashable {
         let person: PersonChip
         let leftAt: Date
     }
 
-    let id: String
-    let groupID: String
+    var id: String { "current" }
+    /// "You & Maya", "Maya & Jordan", "Maya, Jordan +2".
     let name: String
+    /// Everyone present: you first, then friends longest-present first.
     let people: [PersonChip]
     var departures: [Departure] = []
+    /// The longest time anyone has been with you.
     let since: Date
     let latitude: Double
     let longitude: Double
-    let includesMe: Bool
     let colors: [Color]
-    /// "all apps locked", "paused for Class", etc.
+    /// "all apps locked", "apps unlocked", etc.
     var lockStatus: String
 
     var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+}
+
+extension HangoutCard {
+    init(hangout: Hangout, locked: Bool, blockingAuthorized: Bool) {
+        let friends = hangout.people.map { PersonChip(id: $0.id, name: $0.name) }
+        let firstNames = friends.map(\.firstName)
+        let name: String = switch firstNames.count {
+        case 1: "You & \(firstNames[0])"
+        case 2: "\(firstNames[0]) & \(firstNames[1])"
+        case 3: "\(firstNames[0]), \(firstNames[1]) & \(firstNames[2])"
+        default: "\(firstNames[0]), \(firstNames[1]) +\(firstNames.count - 2)"
+        }
+        let ids = friends.map(\.id).sorted().joined()
+        self.init(
+            name: name,
+            people: [PersonChip(id: "me", name: "You", isMe: true)] + friends,
+            departures: hangout.departures.map { Departure(person: PersonChip(id: $0.key, name: $0.value.name), leftAt: $0.value.at) },
+            since: hangout.since, latitude: hangout.latitude, longitude: hangout.longitude,
+            colors: GlowPalette(id: ids, isDuo: friends.count == 1).colors,
+            lockStatus: !blockingAuthorized ? "Screen Time is off" : locked ? "all apps locked" : "apps unlocked"
+        )
     }
 }
 
@@ -47,18 +70,6 @@ struct FriendPin: Identifiable, Equatable {
     var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
     }
-}
-
-/// A row in "Your groups".
-struct GroupRowModel: Identifiable, Equatable {
-    enum State: Equatable { case live(hangoutID: String), invited, idle }
-
-    let id: String
-    let name: String
-    let subtitle: String
-    let palette: [Color]
-    let variant: Int
-    let state: State
 }
 
 enum Elapsed {
@@ -79,28 +90,5 @@ enum Elapsed {
 
     static func minutes(since start: Date, now: Date = .now) -> Int {
         max(0, Int(now.timeIntervalSince(start) / 60))
-    }
-}
-
-enum NoLockFormat {
-    private static let dayLetters = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
-
-    /// "Class · Mon–Fri 9–3"
-    static func summary(_ window: NoLockWindow) -> String {
-        "\(window.label) · \(days(window.days)) \(time(window.start))–\(time(window.end))"
-    }
-
-    static func days(_ mask: Int) -> String {
-        if mask == 0b1111111 { return "Every day" }
-        if mask == 0b0111110 { return "Mon–Fri" }
-        if mask == 0b1000001 { return "Weekends" }
-        return (0..<7).filter { mask & (1 << $0) != 0 }.map { dayLetters[$0] }.joined(separator: ", ")
-    }
-
-    /// 540 → "9", 570 → "9:30", 900 → "3", 1440 → "12".
-    static func time(_ minutes: Int) -> String {
-        let hour = (minutes / 60) % 24
-        let twelve = hour % 12 == 0 ? 12 : hour % 12
-        return minutes % 60 == 0 ? "\(twelve)" : "\(twelve):\(String(format: "%02d", minutes % 60))"
     }
 }

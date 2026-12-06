@@ -4,32 +4,30 @@ import Observation
 import UIKit
 
 /// Owns location checks for the life of the process, including launches without a visible scene.
+///
+/// The loop: every location fix is uploaded to `locations/{uid}` as often as Firebase accepts it,
+/// and each finished upload pulls every friend's latest location and re-evaluates proximity.
 @Observable
 @MainActor
 final class ProximityRuntime {
     let locations = LocationUploadManager()
     let friends = FriendsManager()
     let proximity = ProximityMonitor()
-    let groups = GroupsManager()
     private(set) var user: FirebaseAuth.User?
     var accountError: String?
 
     private var authListener: Task<Void, Never>?
     private var heartbeat: Task<Void, Never>?
     private var refreshWork: BackgroundWork?
-    private var groupsWork: BackgroundWork?
-    private var lastRefreshAttempt = Date.distantPast
-    private var lastGroupsRefresh = Date.distantPast
+    private var refreshAgain = false
+    private var lastRefresh = Date.distantPast
     private var foreground = false
 
     init() {
-        locations.onSample = { [weak self] in
-            self?.evaluate()
-            self?.refreshFriends()
-        }
+        locations.onSample = { [weak self] in self?.evaluate() }
+        locations.onUploaded = { [weak self] in self?.refreshFriends(force: true) }
         locations.onTrackingChanged = { [weak self] in self?.evaluate() }
         friends.onLocationsChanged = { [weak self] in self?.evaluate() }
-        groups.onGroupsChanged = { [weak self] in self?.evaluate() }
         proximity.onPermissionsChanged = { [weak self] in self?.configureLocation() }
     }
 
@@ -51,7 +49,6 @@ final class ProximityRuntime {
         if active {
             locations.resumeLocationUpdates()
             refreshFriends(force: true)
-            refreshGroups(force: true)
             Task { await proximity.refreshPermissions() }
         }
         updateHeartbeat()
@@ -59,9 +56,8 @@ final class ProximityRuntime {
 
     func pullToRefresh() async {
         guard let uid = user?.uid else { return }
-        async let friendsDone: Void = friends.refreshLocations(uid: uid)
-        async let groupsDone: Void = groups.refresh(uid: uid)
-        _ = await (friendsDone, groupsDone)
+        await friends.refreshLocations(uid: uid)
+        evaluate()
     }
 
     private func applyAccount(_ account: FirebaseAuth.User?) {
@@ -72,23 +68,16 @@ final class ProximityRuntime {
         if user?.uid != accepted?.uid {
             refreshWork?.cancel()
             refreshWork = nil
-            groupsWork?.cancel()
-            groupsWork = nil
-            lastRefreshAttempt = .distantPast
-            lastGroupsRefresh = .distantPast
+            lastRefresh = .distantPast
             user = nil
             friends.reset()
             proximity.setAccount(accepted?.uid)
-            groups.setAccount(accepted?.uid)
             user = accepted
             locations.setAccount(accepted?.uid)
             configureLocation()
             if let uid = accepted?.uid {
-                if foreground {
-                    refreshFriends(force: true)
-                    refreshGroups(force: true)
-                }
-                Task { await friends.publishProfilePhoto(uid: uid) }
+                refreshFriends(force: true)
+                Task { await friends.publishProfile(uid: uid) }
             }
         } else {
             user = accepted
@@ -108,6 +97,7 @@ final class ProximityRuntime {
         updateHeartbeat()
     }
 
+    /// Keeps uploads and pulls going even when the phone is stationary and Core Location goes quiet.
     private func updateHeartbeat() {
         guard user != nil, foreground || proximity.usesBackgroundLocation else {
             heartbeat?.cancel()
@@ -118,58 +108,52 @@ final class ProximityRuntime {
         heartbeat = Task { [weak self] in
             while !Task.isCancelled {
                 do {
-                    try await Task.sleep(for: .seconds(5))
+                    try await Task.sleep(for: .seconds(3))
                 } catch {
                     return
                 }
                 guard let self else { return }
-                self.evaluate()
-                self.refreshFriends()
-                self.refreshGroups()
+                self.locations.uploadLatestIfDue()
 #if targetEnvironment(simulator)
                 if self.foreground { self.locations.refreshSimulatedLocation() }
 #endif
+                // Pull even if the upload is failing, so friends' moves still show up.
+                self.refreshFriends()
+                self.evaluate()
             }
         }
     }
 
     private func refreshFriends(force: Bool = false) {
-        guard let uid = user?.uid, refreshWork == nil else { return }
-        if !foreground {
-            guard proximity.usesBackgroundLocation, locations.isUploadingLocation,
-                  let own = locations.latestLocation, abs(own.timestamp.timeIntervalSinceNow) < 30 else { return }
+        guard let uid = user?.uid else { return }
+        // A refresh that iOS cancelled in the background never reports back; replace it after 20 s.
+        if refreshWork != nil, Date.now.timeIntervalSince(lastRefresh) > 20 {
+            refreshWork?.cancel()
+            refreshWork = nil
         }
-        guard force || Date.now.timeIntervalSince(lastRefreshAttempt) >= 5 else { return }
-        lastRefreshAttempt = .now
-        refreshWork = BackgroundWork(name: "Check friend proximity") { [weak self] in
+        guard refreshWork == nil else {
+            if force { refreshAgain = true }
+            return
+        }
+        guard force || Date.now.timeIntervalSince(lastRefresh) >= 3 else { return }
+        lastRefresh = .now
+        refreshWork = BackgroundWork(name: "Pull friend locations") { [weak self] in
             guard let self else { return }
-            defer {
-                if self.user?.uid == uid { self.refreshWork = nil }
-            }
             await self.friends.refreshLocations(uid: uid)
-            guard !Task.isCancelled, self.user?.uid == uid else { return }
+            guard self.user?.uid == uid else { return }
+            self.refreshWork = nil
             self.evaluate()
-        }
-    }
-
-    /// Group membership changes rarely, so poll every 30 s instead of with every friend refresh.
-    private func refreshGroups(force: Bool = false) {
-        guard let uid = user?.uid, groupsWork == nil, foreground || proximity.usesBackgroundLocation,
-              force || Date.now.timeIntervalSince(lastGroupsRefresh) >= 30 else { return }
-        lastGroupsRefresh = .now
-        groupsWork = BackgroundWork(name: "Refresh groups") { [weak self] in
-            guard let self else { return }
-            defer {
-                if self.user?.uid == uid { self.groupsWork = nil }
+            if self.refreshAgain {
+                self.refreshAgain = false
+                self.refreshFriends(force: true)
             }
-            await self.groups.refresh(uid: uid)
         }
     }
 
     private func evaluate() {
+        // Until the first pull lands the friend list is empty, which would end a hangout restored from disk.
+        guard friends.hasLoaded || user == nil else { return }
         proximity.update(friends: friends.friends, own: locations.latestLocation,
-                         enabled: user != nil && locations.isUploadingLocation,
-                         groups: groups.groups)
-        groups.updateObservedHangouts(friends: friends.friends, mine: proximity.hangouts, uid: user?.uid)
+                         enabled: user != nil && locations.isUploadingLocation)
     }
 }

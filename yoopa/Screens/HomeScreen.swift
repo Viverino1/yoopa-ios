@@ -1,13 +1,13 @@
 import MapKit
 import SwiftUI
 
-/// Find My–style map: people and live hangouts only, with system Liquid Glass map controls.
-/// Stats and the hangout list live on the Groups tab.
+/// Find My–style map: your friends and your live hangout, with system Liquid Glass map controls.
 struct HomeScreen: View {
-    let hangouts: [HangoutCard]
+    let hangout: HangoutCard?
     let friends: [FriendPin]
+    var hasOwnLocation = true
     var onInvite: () -> Void = {}
-    var onOpenHangout: (HangoutCard) -> Void = { _ in }
+    var onOpenHangout: () -> Void = {}
 
     @State private var position: MapCameraPosition = .userLocation(fallback: .automatic)
 
@@ -20,9 +20,9 @@ struct HomeScreen: View {
                         .accessibilityLabel(friend.isNearby ? "\(Initials.firstName(friend.name)), nearby" : Initials.firstName(friend.name))
                 }
             }
-            ForEach(hangouts) { hangout in
+            if let hangout {
                 Annotation(hangout.name, coordinate: hangout.coordinate, anchor: .bottom) {
-                    Button { onOpenHangout(hangout) } label: {
+                    Button(action: onOpenHangout) {
                         HangoutBubble(hangout: hangout)
                     }
                     .buttonStyle(.plain)
@@ -39,7 +39,7 @@ struct HomeScreen: View {
         }
         .overlay(alignment: .topLeading) {
             Button { onInvite() } label: {
-                Label("Invite", systemImage: "person.badge.plus")
+                Label("Add friends", systemImage: "person.badge.plus")
                     .font(.ui(15, .semibold))
             }
             .buttonStyle(.glass)
@@ -48,7 +48,23 @@ struct HomeScreen: View {
             .padding(.top, 8)
         }
         .overlay(alignment: .bottom) {
-            if friends.isEmpty && hangouts.isEmpty {
+            if let hangout {
+                Button(action: onOpenHangout) {
+                    LiveHangoutRow(card: hangout)
+                        .padding(14)
+                        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
+            } else if !hasOwnLocation {
+                Label("Waiting for your location…", systemImage: "location.slash")
+                    .font(.ui(14, .semibold))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .glassEffect(.regular, in: .capsule)
+                    .padding(.bottom, 16)
+            } else if friends.isEmpty {
                 emptyState
             }
         }
@@ -58,12 +74,12 @@ struct HomeScreen: View {
         VStack(spacing: 12) {
             Text("No one on the map yet")
                 .font(.ui(17, .semibold))
-            Text("Invite friends to see where they are and when your groups are together.")
+            Text("Add friends to see where they are. When one is within 50 m, your phones go down.")
                 .font(.ui(14))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             Button { onInvite() } label: {
-                Label("Invite friends", systemImage: "person.badge.plus")
+                Label("Add friends", systemImage: "person.badge.plus")
                     .font(.ui(15, .semibold))
                     .frame(maxWidth: .infinity)
             }
@@ -77,7 +93,7 @@ struct HomeScreen: View {
     }
 }
 
-/// Grey Find My–style pin for someone who isn't with a group: color only appears when people are together.
+/// Grey Find My–style pin for a friend who isn't with you: color only appears when people are together.
 struct PersonPin: View {
     let name: String
 
@@ -145,8 +161,9 @@ struct HangoutBubble: View {
                 }
                 .shadow(color: hangout.colors.first?.opacity(0.45) ?? .clear, radius: 14, y: 4)
 
-            TimelineView(.periodic(from: .now, by: 30)) { context in
-                Text("\(hangout.name) · \(Elapsed.short(since: hangout.since, now: context.date))")
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                Text("\(hangout.name) · \(Elapsed.clock(since: hangout.since, now: context.date))")
+                    .monospacedDigit()
                     .font(.ui(12, .semibold))
                     .lineLimit(1)
                     .padding(.horizontal, 10)
@@ -159,18 +176,18 @@ struct HangoutBubble: View {
 
 extension HangoutCard {
     static let previewCrew = HangoutCard(
-        id: "crew", groupID: "crew", name: "Sunday crew",
-        people: [PersonChip(id: "jm", name: "Jordan Miles"), PersonChip(id: "pk", name: "Priya Kumar"),
-                 PersonChip(id: "sr", name: "Sam Reed"), PersonChip(id: "me", name: "Adit", isMe: true)],
+        name: "Jordan, Priya +1",
+        people: [PersonChip(id: "me", name: "You", isMe: true), PersonChip(id: "jm", name: "Jordan Miles"),
+                 PersonChip(id: "pk", name: "Priya Kumar"), PersonChip(id: "sr", name: "Sam Reed")],
         departures: [.init(person: PersonChip(id: "jd", name: "Jordan Day"), leftAt: .now.addingTimeInterval(-120))],
         since: .now.addingTimeInterval(-42 * 60 - 18), latitude: 38.6290, longitude: -90.1965,
-        includesMe: true, colors: GlowLayout.groupColors, lockStatus: "all apps locked"
+        colors: GlowLayout.groupColors, lockStatus: "all apps locked"
     )
     static let previewDuo = HangoutCard(
-        id: "duo", groupID: "duo", name: "Maya & Jordan",
-        people: [PersonChip(id: "ma", name: "Maya Alvarez"), PersonChip(id: "jd", name: "Jordan Day")],
+        name: "You & Maya",
+        people: [PersonChip(id: "me", name: "You", isMe: true), PersonChip(id: "ma", name: "Maya Alvarez")],
         since: .now.addingTimeInterval(-18 * 60), latitude: 38.6235, longitude: -90.1900,
-        includesMe: false, colors: GlowLayout.duoColors, lockStatus: "together now"
+        colors: GlowLayout.duoColors, lockStatus: "all apps locked"
     )
 }
 
@@ -178,13 +195,11 @@ extension HangoutCard {
     TabView {
         Tab("Map", systemImage: "map.fill") {
             HomeScreen(
-                hangouts: [.previewCrew, .previewDuo],
+                hangout: .previewCrew,
                 friends: [FriendPin(id: "sk", name: "Sam King", latitude: 38.6300, longitude: -90.1885, isNearby: true)]
             )
         }
-        Tab("Groups", systemImage: "person.2.fill") { Color.clear }
-        Tab("Events", systemImage: "calendar") { Color.clear }
-        Tab("Profile", systemImage: "person.crop.circle.fill") { Color.clear }
+        Tab("Friends", systemImage: "person.2.fill") { Color.clear }
     }
     .tint(.ypOrange)
     .preferredColorScheme(.dark)
@@ -197,7 +212,6 @@ extension HangoutCard {
         HangoutBubble(hangout: .previewCrew).offset(x: 36, y: 140)
         HangoutBubble(hangout: .previewDuo).offset(x: 224, y: 300)
         PersonPin(name: "Sam King").offset(x: 292, y: 120)
-        PersonPin(name: "Riya Lal").offset(x: 44, y: 300)
     }
     .frame(width: 390, height: 460)
     .preferredColorScheme(.dark)

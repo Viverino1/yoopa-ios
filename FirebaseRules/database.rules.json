@@ -1,0 +1,93 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "locations": {
+      "$uid": {
+        ".read": "auth != null && (auth.uid === $uid || (root.child('friendships').child($uid + ':' + auth.uid).exists() && !root.child('friendships').child($uid + ':' + auth.uid).child('removedAt').exists()) || (root.child('friendships').child(auth.uid + ':' + $uid).exists() && !root.child('friendships').child(auth.uid + ':' + $uid).child('removedAt').exists()))",
+        ".write": "auth != null && auth.uid === $uid",
+        ".validate": "newData.hasChildren(['latitude', 'longitude', 'accuracy', 'updatedAt'])",
+        "latitude": {
+          ".validate": "newData.isNumber() && newData.val() >= -90 && newData.val() <= 90"
+        },
+        "longitude": {
+          ".validate": "newData.isNumber() && newData.val() >= -180 && newData.val() <= 180"
+        },
+        "accuracy": {
+          ".validate": "newData.isNumber() && newData.val() >= 0"
+        },
+        "updatedAt": {
+          ".validate": "newData.isNumber() && newData.val() > 0"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
+    "friendships": {
+      ".indexOn": [
+        "owner",
+        "acceptor"
+      ],
+      ".read": "auth != null && query.equalTo === auth.uid && (query.orderByChild === 'owner' || query.orderByChild === 'acceptor')",
+      "$pair": {
+        ".read": "auth != null && (data.child('owner').val() === auth.uid || data.child('acceptor').val() === auth.uid)",
+        ".write": "auth != null && (((data.exists() && !data.child('removedAt').exists()) && (data.child('owner').val() === auth.uid || data.child('acceptor').val() === auth.uid) && newData.child('removedAt').val() === now && newData.child('owner').val() === data.child('owner').val() && newData.child('acceptor').val() === data.child('acceptor').val() && newData.child('ownerName').val() === data.child('ownerName').val() && newData.child('acceptorName').val() === data.child('acceptorName').val() && newData.child('invite').val() === data.child('invite').val() && newData.child('acceptedAt').val() === data.child('acceptedAt').val()) || (!(data.exists() && !data.child('removedAt').exists()) && !(root.child('friendships').child(auth.uid + ':' + newData.child('owner').val()).exists() && !root.child('friendships').child(auth.uid + ':' + newData.child('owner').val()).child('removedAt').exists()) && !newData.child('removedAt').exists() && (!data.exists() || newData.child('acceptedAt').val() === now) && newData.child('owner').isString() && newData.child('acceptor').val() === auth.uid && newData.child('owner').val() !== auth.uid && $pair === newData.child('owner').val() + ':' + auth.uid && ((newData.child('invite').isString() && root.child('invites').child(newData.child('owner').val()).child(newData.child('invite').val()).exists() && !root.child('invites').child(newData.child('owner').val()).child(newData.child('invite').val()).child('revoked').exists() && root.child('invites').child(newData.child('owner').val()).child(newData.child('invite').val()).child('createdAt').val() + 43200000 > now && newData.child('ownerName').val() === root.child('invites').child(newData.child('owner').val()).child(newData.child('invite').val()).child('ownerName').val()))))",
+        ".validate": "newData.hasChildren(['owner','acceptor','ownerName','acceptorName'])",
+        "owner": {
+          ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9]+$/)"
+        },
+        "acceptor": {
+          ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9]+$/)"
+        },
+        "ownerName": {
+          ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 80"
+        },
+        "acceptorName": {
+          ".validate": "(((newData.val() === auth.token.name || (auth.token.name === null && newData.val() === 'Yoopa user'))) || (newData.parent().child('removedAt').exists() && newData.val() === data.val()))"
+        },
+        "$other": {
+          ".validate": false
+        },
+        "removedAt": {
+          ".validate": "newData.isNumber() && newData.val() === now"
+        },
+        "invite": {
+          ".validate": "newData.isString() && newData.val().matches(/^[a-f0-9]{32}$/)"
+        },
+        "acceptedAt": {
+          ".validate": "newData.isNumber() && (newData.val() === now || (data.exists() && newData.val() === data.val()))"
+        }
+      }
+    },
+    "invites": {
+      "$owner": {
+        ".indexOn": [
+          "createdAt"
+        ],
+        ".read": "auth != null && auth.uid === $owner && query.orderByChild === 'createdAt' && query.limitToLast === 1",
+        "$token": {
+          ".read": "auth != null && data.exists() && !data.child('revoked').exists() && data.child('createdAt').val() + 43200000 > now",
+          ".write": "auth != null && auth.uid === $owner && !data.exists() && newData.exists()",
+          ".validate": "$token.matches(/^[a-f0-9]{32}$/) && newData.hasChildren(['createdAt','ownerName'])",
+          "createdAt": {
+            ".validate": "newData.isNumber() && newData.val() === now"
+          },
+          "ownerName": {
+            ".validate": "(newData.val() === auth.token.name || (auth.token.name === null && newData.val() === 'Yoopa user'))"
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      }
+    },
+    "profilePhotos": {
+      "$uid": {
+        ".read": "auth != null && (auth.uid === $uid || (root.child('friendships').child($uid + ':' + auth.uid).exists() && !root.child('friendships').child($uid + ':' + auth.uid).child('removedAt').exists()) || (root.child('friendships').child(auth.uid + ':' + $uid).exists() && !root.child('friendships').child(auth.uid + ':' + $uid).child('removedAt').exists()))",
+        ".write": "auth != null && auth.uid === $uid",
+        ".validate": "newData.isString() && newData.val() === auth.token.picture && newData.val().length <= 2048"
+      }
+    }
+  }
+}
