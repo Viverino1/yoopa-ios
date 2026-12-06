@@ -1,0 +1,272 @@
+{
+  ".codex/hooks.json": {
+    "mtime": 1796568475.4543376,
+    "seen": 1796569064.421182,
+    "ast_hash": "3b6dcc700cd76a6c84aa841bf90a1e86",
+    "semantic_hash": ""
+  },
+  "BlockingSchedule/BlockingBreak.swift": {
+    "mtime": 1796569101.2196505,
+    "seen": 1796569163.738419,
+    "ast_hash": "d19cab43e523431d87fe8d8585c4d46f",
+    "semantic_hash": ""
+  },
+  "FirebaseRules/database.rules.json": {
+    "mtime": 1796571258.0046368,
+    "seen": 1796571382.12323,
+    "ast_hash": "a18caaeaa97e5497cb6efb8e0955569f",
+    "semantic_hash": ""
+  },
+  "YoopaActivity/Assets.xcassets/AccentColor.colorset/Contents.json": {
+    "mtime": 1796505552.0692878,
+    "seen": 1796569064.421189,
+    "ast_hash": "55019f7265dde0a78318b0807f98e847",
+    "semantic_hash": ""
+  },
+  "YoopaActivity/Assets.xcassets/AppIcon.appiconset/Contents.json": {
+    "mtime": 1796505552.0849493,
+    "seen": 1796569064.4211898,
+    "ast_hash": "1be20321a31ab908ee42f8b207220802",
+    "semantic_hash": ""
+  },
+  "YoopaActivity/Assets.xcassets/Contents.json": {
+    "mtime": 1796505552.0982766,
+    "seen": 1796569064.4211898,
+    "ast_hash": "9deb2ada1cc834bbebf8bbad9c8978a1",
+    "semantic_hash": ""
+  },
+  "YoopaActivity/Assets.xcassets/WidgetBackground.colorset/Contents.json": {
+    "mtime": 1796505552.1113334,
+    "seen": 1796569064.421191,
+    "ast_hash": "55019f7265dde0a78318b0807f98e847",
+    "semantic_hash": ""
+  },
+  "YoopaActivity/ProximityActivityAttributes.swift": {
+    "mtime": 1796567586.8623064,
+    "seen": 1796569064.421192,
+    "ast_hash": "8cfaf73211de2c7850b443da5f53069a",
+    "semantic_hash": ""
+  },
+  "YoopaActivity/YoopaActivity.swift": {
+    "mtime": 1796567586.862593,
+    "seen": 1796569064.421193,
+    "ast_hash": "db9cb88336630fa7de41e353bf9772b4",
+    "semantic_hash": ""
+  },
+  "YoopaActivity/YoopaActivityBundle.swift": {
+    "mtime": 1796505552.1641846,
+    "seen": 1796569064.421193,
+    "ast_hash": "9a63bba02c6c00f1e8bd21d7e6e2b2d7",
+    "semantic_hash": ""
+  },
+  "YoopaBreakMonitor/BreakMonitor.swift": {
+    "mtime": 1796568969.801892,
+    "seen": 1796569064.421194,
+    "ast_hash": "4ab4ddb2c3519079db4e349cddcf6fcc",
+    "semantic_hash": ""
+  },
+  "yoopa/Assets.xcassets/AccentColor.colorset/Contents.json": {
+    "mtime": 1788315427.0,
+    "seen": 1796569064.421195,
+    "ast_hash": "55019f7265dde0a78318b0807f98e847",
+    "semantic_hash": ""
+  },
+  "yoopa/Assets.xcassets/Contents.json": {
+    "mtime": 1788315427.0,
+    "seen": 1796569064.421196,
+    "ast_hash": "9deb2ada1cc834bbebf8bbad9c8978a1",
+    "semantic_hash": ""
+  },
+  "yoopa/AuthenticationView.swift": {
+    "mtime": 1796567586.863333,
+    "seen": 1796569064.421196,
+    "ast_hash": "98918e70a97f30289b437891e3d1fd29",
+    "semantic_hash": ""
+  },
+  "yoopa/BackgroundWork.swift": {
+    "mtime": 1796506937.0177028,
+    "seen": 1796569064.421197,
+    "ast_hash": "4bd6a5abe38e66f23ad3f266032052fc",
+    "semantic_hash": ""
+  },
+  "yoopa/ContentView.swift": {
+    "mtime": 1796569002.678288,
+    "seen": 1796569064.4211981,
+    "ast_hash": "dbe16872a44cc4a1b9240a538a322bda",
+    "semantic_hash": ""
+  },
+  "yoopa/DesignSystem/Components.swift": {
+    "mtime": 1796567586.8640196,
+    "seen": 1796569064.421199,
+    "ast_hash": "f5b0ba159e7bce00efda814a21357383",
+    "semantic_hash": ""
+  },
+  "yoopa/DesignSystem/GlassGlow.swift": {
+    "mtime": 1796567586.8641577,
+    "seen": 1796569064.421199,
+    "ast_hash": "eec0e900c1b2f5161f79fe78fc9b3493",
+    "semantic_hash": ""
+  },
+  "yoopa/DesignSystem/Tokens.swift": {
+    "mtime": 1796567586.8642662,
+    "seen": 1796569064.4211998,
+    "ast_hash": "6fed5a4ff7e8a4d12ddaee7c331ff3d3",
+    "semantic_hash": ""
+  },
+  "yoopa/DesignSystem/Typography.swift": {
+    "mtime": 1796567586.8643734,
+    "seen": 1796569064.421201,
+    "ast_hash": "2db7e4986926806702b1d831254623d8",
+    "semantic_hash": ""
+  },
+  "yoopa/Events.swift": {
+    "mtime": 1796569141.8907292,
+    "seen": 1796569163.7384372,
+    "ast_hash": "a09d5efafa191e851e25abf8bf42961f",
+    "semantic_hash": ""
+  },
+  "yoopa/Friends.swift": {
+    "mtime": 1796571258.0051079,
+    "seen": 1796571382.1232471,
+    "ast_hash": "94f46a137ed5733445c833536dd25da3",
+    "semantic_hash": ""
+  },
+  "yoopa/MyApp.swift": {
+    "mtime": 1796506937.0266066,
+    "seen": 1796569064.4212039,
+    "ast_hash": "568586232e10c918f7e9bfb12d80a68f",
+    "semantic_hash": ""
+  },
+  "yoopa/ProximityActivityAttributes.swift": {
+    "mtime": 1796567586.8651564,
+    "seen": 1796569064.4212039,
+    "ast_hash": "8cfaf73211de2c7850b443da5f53069a",
+    "semantic_hash": ""
+  },
+  "yoopa/ProximityMonitor.swift": {
+    "mtime": 1796571332.7599406,
+    "seen": 1796571382.123251,
+    "ast_hash": "b59236411ce4ccf1cc93fe9c132bf584",
+    "semantic_hash": ""
+  },
+  "yoopa/ProximityRuntime.swift": {
+    "mtime": 1796569101.2200482,
+    "seen": 1796569163.738442,
+    "ast_hash": "f9fe818804ce205de6342a50a1c5b472",
+    "semantic_hash": ""
+  },
+  "yoopa/Screens/DisplayModels.swift": {
+    "mtime": 1796567586.8680992,
+    "seen": 1796569064.421207,
+    "ast_hash": "dd8a4f8ced06381a3544554062170911",
+    "semantic_hash": ""
+  },
+  "yoopa/Screens/EventsScreen.swift": {
+    "mtime": 1796570219.548698,
+    "seen": 1796570243.1931388,
+    "ast_hash": "b9ba933b99436d1b54f60918eee8f428",
+    "semantic_hash": ""
+  },
+  "yoopa/Screens/FriendsScreen.swift": {
+    "mtime": 1796569832.2946758,
+    "seen": 1796569872.666017,
+    "ast_hash": "621ea2cc9597726f869081c201565e3c",
+    "semantic_hash": ""
+  },
+  "yoopa/Screens/HomeScreen.swift": {
+    "mtime": 1796567586.8685467,
+    "seen": 1796569064.421209,
+    "ast_hash": "be4cc2fb02af4aff79e78f824f341364",
+    "semantic_hash": ""
+  },
+  "yoopa/Screens/LegacyDebugView.swift": {
+    "mtime": 1796567586.8686707,
+    "seen": 1796569064.42121,
+    "ast_hash": "6b155b4f4a387871d525b99a575bddfc",
+    "semantic_hash": ""
+  },
+  "yoopa/Screens/LiveHangoutScreen.swift": {
+    "mtime": 1796571566.6102238,
+    "seen": 1796571616.09394,
+    "ast_hash": "568004cba02025aad441c7810313503a",
+    "semantic_hash": ""
+  },
+  "yoopa/Screens/MainShell.swift": {
+    "mtime": 1796571295.581972,
+    "seen": 1796571382.12326,
+    "ast_hash": "5ffe15cf0a793a0e0ad349f9804640d2",
+    "semantic_hash": ""
+  },
+  "yoopa/Screens/PermissionsSheet.swift": {
+    "mtime": 1796569141.8910918,
+    "seen": 1796569163.7384489,
+    "ast_hash": "381be5811096d65c4f185beeeba9b91f",
+    "semantic_hash": ""
+  },
+  "yoopa/Screens/PlaceholderData.swift": {
+    "mtime": 1796567586.8691967,
+    "seen": 1796569064.421212,
+    "ast_hash": "2ffaa50f69920afbaff5e8d94b5516c2",
+    "semantic_hash": ""
+  },
+  "yoopa/Screens/ProfileScreen.swift": {
+    "mtime": 1796571295.5809937,
+    "seen": 1796571382.123262,
+    "ast_hash": "dc8da069b17810dedaadf0f9d7e4f821",
+    "semantic_hash": ""
+  },
+  "AGENTS.md": {
+    "mtime": 1796568475.4538453,
+    "seen": 1796569064.4212139,
+    "ast_hash": "985c2e1d3d6b1b9d10b6521b4361a295",
+    "semantic_hash": ""
+  },
+  "FirebaseRules/README.md": {
+    "mtime": 1796571547.529957,
+    "seen": 1796571616.093945,
+    "ast_hash": "17748c5c75f472b81833a23e40ca9118",
+    "semantic_hash": ""
+  },
+  "yoopa/Resources/Fonts/Unbounded-OFL.txt": {
+    "mtime": 1796567586.865747,
+    "seen": 1796569064.421215,
+    "ast_hash": "74131043407c8315cb119c303c1a479d",
+    "semantic_hash": ""
+  },
+  "yoopa/HangoutIdeas.swift": {
+    "mtime": 1796571547.5285778,
+    "seen": 1796571616.093927,
+    "ast_hash": "5983b08222d42fdd5f19fb09dcad4af0",
+    "semantic_hash": ""
+  },
+  "yoopa/Screens/HangoutProfileSettings.swift": {
+    "mtime": 1796571566.6107302,
+    "seen": 1796571616.093934,
+    "ast_hash": "0e18ff4f47c9b679cdf1fe28a27fe700",
+    "semantic_hash": ""
+  },
+  "FirebaseFunctions/index.js": {
+    "mtime": 1796571547.4784234,
+    "seen": 1796571616.093906,
+    "ast_hash": "dd92c611f783dc5d2b2b4518b3ed7dc3",
+    "semantic_hash": ""
+  },
+  "FirebaseFunctions/package.json": {
+    "mtime": 1796571547.4714584,
+    "seen": 1796571616.093908,
+    "ast_hash": "e19fe8194c17ec04eaa152a14af2dec8",
+    "semantic_hash": ""
+  },
+  "firebase.json": {
+    "mtime": 1796571547.4748456,
+    "seen": 1796571616.093917,
+    "ast_hash": "9d691e2771802b90e21756042ff51b58",
+    "semantic_hash": ""
+  },
+  "FirebaseFunctions/package-lock.json": {
+    "mtime": 1796571551.6349177,
+    "seen": 1796571616.093947,
+    "ast_hash": "485857c5dc9264f446c1be648b707bec",
+    "semantic_hash": ""
+  }
+}

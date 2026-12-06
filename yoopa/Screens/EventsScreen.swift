@@ -8,17 +8,13 @@ struct EventRoute: Hashable {
     let id: String
 }
 
-/// Events tab: events you host or joined. While you're at one, your apps lock and your time is recorded.
+/// Events you host or have joined.
 struct EventsScreen: View {
     let events: EventsManager
     let presence: EventPresence
     let locations: LocationUploadManager
     let uid: String
     var onCreate: () -> Void = {}
-    var onOpenInvite: (EventInvite) -> Void = { _ in }
-
-    @State private var pasted = ""
-    @State private var pasteError: String?
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -37,38 +33,48 @@ struct EventsScreen: View {
                 } else if events.events.isEmpty {
                     Section {
                         VStack(alignment: .leading, spacing: 12) {
-                            Text("No events yet. Create one at a place and time, then invite people with a QR code or link. While you're there, everyone's apps lock and their time is recorded.")
-                                .font(.ui(14))
+                            IconTile(systemName: "calendar.badge.plus", tint: .ypOrangeText,
+                                     background: Color.ypOrange.opacity(0.15), size: 48)
+                            Text("No events yet")
+                                .font(.unbounded(19))
+                                .accessibilityAddTraits(.isHeader)
+                            Text("Pick a place and time, then share an invite with friends.")
+                                .font(.ui(15))
                                 .foregroundStyle(.secondary)
                             Button(action: onCreate) {
                                 Label("Create event", systemImage: "plus")
+                                    .labelStyle(.titleAndIcon)
                                     .font(.ui(15, .semibold))
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .contentShape(Rectangle())
                             }
-                            .buttonStyle(.glassProminent)
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(.ypOrangeText)
+                            .background(Color.ypOrange.opacity(0.14), in: .rect(cornerRadius: 14))
                         }
-                        .padding(.vertical, 4)
+                        .padding(.vertical, 12)
                     }
                     .listRowBackground(Color.ypSurface)
                 }
 
                 section("Happening now", live, tint: .ypTealText)
                 section("Upcoming", upcoming)
+
                 section("Past", Array(past))
 
-                Section {
-                    joinField
-                } header: {
-                    Text("Got an event link?")
-                } footer: {
-                    if let pasteError {
-                        Text(pasteError).foregroundStyle(.ypPinkText)
-                    } else if let error = events.loadError {
-                        Text(error)
-                    } else if !locations.isUploadingLocation {
-                        Text("Location sharing is paused (Ghost mode). Events can't tell when you're there.")
-                    }
+                if let error = events.loadError {
+                    Label(error, systemImage: "exclamationmark.circle")
+                        .font(.ui(13))
+                        .foregroundStyle(.secondary)
+                        .listRowBackground(Color.clear)
                 }
-                .listRowBackground(Color.ypSurface)
+
+                if !locations.isUploadingLocation {
+                    Label("Location sharing is paused. Event attendance is unavailable.", systemImage: "location.slash")
+                        .font(.ui(13))
+                        .foregroundStyle(.secondary)
+                        .listRowBackground(Color.clear)
+                }
             }
         }
         .yoopaListStyle()
@@ -85,8 +91,15 @@ struct EventsScreen: View {
         .navigationTitle("Events")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button("Create event", systemImage: "plus", action: onCreate)
-                    .buttonStyle(.glassProminent)
+                Button(action: onCreate) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus")
+                            .accessibilityHidden(true)
+                        Text("Create event")
+                    }
+                    .font(.ui(15, .semibold))
+                }
+                .tint(.ypOrangeText)
             }
         }
     }
@@ -107,35 +120,6 @@ struct EventsScreen: View {
             .listRowBackground(Color.ypSurface)
         }
     }
-
-    private var joinField: some View {
-        HStack(spacing: 8) {
-            TextField("yoopa://event/…", text: $pasted)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .font(.ui(14))
-                .submitLabel(.join)
-                .onSubmit(joinPasted)
-            Button("Paste", systemImage: "doc.on.clipboard") {
-                pasted = UIPasteboard.general.string ?? ""
-                joinPasted()
-            }
-            .labelStyle(.iconOnly)
-            Button("Join", action: joinPasted)
-                .buttonStyle(.glassProminent)
-                .disabled(pasted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }
-    }
-
-    private func joinPasted() {
-        guard let invite = EventInvite(text: pasted) else {
-            pasteError = "That isn't a Yoopa event link."
-            return
-        }
-        pasteError = nil
-        pasted = ""
-        onOpenInvite(invite)
-    }
 }
 
 private struct EventRow: View {
@@ -145,31 +129,33 @@ private struct EventRow: View {
     let uid: String
 
     var body: some View {
-        HStack(spacing: 12) {
-            IconTile(systemName: here ? "lock.fill" : "mappin.and.ellipse", tint: tint, background: accent.opacity(0.14),
-                     size: 48, cornerRadius: YoopaRadius.iconTile, iconSize: 20, outline: accent.opacity(0.35))
-            VStack(alignment: .leading, spacing: 3) {
+        HStack(alignment: .top, spacing: 12) {
+            IconTile(systemName: here ? "location.fill" : "calendar", tint: tint,
+                     background: accent.opacity(0.14), size: 44, cornerRadius: YoopaRadius.iconTile,
+                     iconSize: 18, outline: accent.opacity(0.35))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 7) {
                 Text(event.name)
-                    .font(.ui(16, .semibold))
-                    .lineLimit(1)
-                Text(event.timeText)
-                    .font(.ui(13))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    Text(detail(now: context.date))
-                        .font(.ui(13))
-                        .foregroundStyle(here ? .ypTealText : .secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
+                    .font(.ui(17, .semibold))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(event.timeText)
+                        .font(.ui(14))
+                        .foregroundStyle(.secondary)
+                    TimelineView(.periodic(from: .now, by: here ? 1 : 30)) { context in
+                        Text(detail(now: context.date))
+                            .font(.ui(13))
+                            .foregroundStyle(here ? .ypTealText : .secondary)
+                            .monospacedDigit()
+                    }
+                }
+                if event.owner == uid {
+                    StatusPill(title: "Hosting", foreground: .ypPinkText,
+                               background: Color.ypPink.opacity(0.16))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if event.owner == uid {
-                StatusPill(title: "Hosting", foreground: .ypPinkText, background: Color.ypPink.opacity(0.16))
-            }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 8)
         .accessibilityElement(children: .combine)
     }
 
@@ -203,6 +189,7 @@ struct EventDetailScreen: View {
     @State private var confirmingLeave = false
     @State private var isLeaving = false
     @State private var leaveError: String?
+    @State private var address: String?
 
     private var event: YoopaEvent? { events.event(eventID) }
 
@@ -229,6 +216,11 @@ struct EventDetailScreen: View {
                     .frame(height: 220)
                     .listRowInsets(EdgeInsets())
                     .allowsHitTesting(false)
+                    if let address {
+                        Label(address, systemImage: "mappin.and.ellipse")
+                            .font(.ui(14))
+                            .listRowBackground(Color.ypSurface)
+                    }
                 }
 
                 Section {
@@ -244,7 +236,7 @@ struct EventDetailScreen: View {
                 } header: {
                     Text("You")
                 } footer: {
-                    Text("While you're inside the circle during the event, your apps lock and your time is recorded. Leave and come back and it adds to your total.")
+                    Text("Yoopa adds to your attendance while you’re inside the circle during the event. Apps can lock outside your scheduled break.")
                 }
                 .listRowBackground(Color.ypSurface)
 
@@ -287,6 +279,16 @@ struct EventDetailScreen: View {
         .yoopaListStyle()
         .navigationTitle(event?.name ?? "Event")
         .navigationBarTitleDisplayMode(.inline)
+        .task(id: event?.id) {
+            address = nil
+            guard let event,
+                  let request = MKReverseGeocodingRequest(location: CLLocation(
+                    latitude: event.latitude, longitude: event.longitude
+                  )) else { return }
+            let items = try? await request.mapItems
+            guard !Task.isCancelled else { return }
+            address = items?.first?.address?.fullAddress
+        }
         .task(id: eventID) {
             // Others' time updates every 30 s while they're there; keep the list fresh while it's open.
             while !Task.isCancelled {
@@ -404,7 +406,7 @@ struct EventInviteSheet: View {
                         }
                         Text(event.name).font(.unbounded(20)).multilineTextAlignment(.center)
                         Text(event.timeText).font(.ui(14)).foregroundStyle(.secondary)
-                        Text("People scan this with their camera or open the link to join. While they're there, their apps lock and their time is recorded.")
+                        Text("Scan the QR code or open the link to join.")
                             .font(.ui(13))
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -460,6 +462,12 @@ struct CreateEventSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var name = ""
+    @State private var addressQuery = ""
+    @State private var submittedAddress: String?
+    @State private var addressMatches: [MKMapItem] = []
+    @State private var addressError: String?
+    @State private var selectedPlace: MKMapItem?
+    @FocusState private var addressFocused: Bool
     @State private var center: CLLocationCoordinate2D
     @State private var position: MapCameraPosition
     @State private var radius: Double = 75
@@ -485,77 +493,96 @@ struct CreateEventSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    TextField("Event name", text: $name)
-                        .font(.ui(16))
-                        .submitLabel(.done)
+                Section("Event details") {
+                    Label {
+                        TextField("Event name", text: $name)
+                            .submitLabel(.done)
+                    } icon: {
+                        Image(systemName: "calendar").foregroundStyle(.ypOrange)
+                    }
                 }
                 .listRowBackground(Color.ypSurface)
 
                 Section {
-                    Map(position: $position) {
-                        MapCircle(center: center, radius: radius)
-                            .foregroundStyle(Color.ypOrange.opacity(0.22))
-                            .stroke(Color.ypOrange, lineWidth: 2)
-                        UserAnnotation()
+                    addressField
+                    if let addressError {
+                        Text(addressError)
+                            .font(.ui(13))
+                            .foregroundStyle(.ypPinkText)
                     }
-                    .mapStyle(.standard(pointsOfInterest: .excludingAll))
-                    .onMapCameraChange(frequency: .continuous) { context in
-                        center = context.region.center
+                    ForEach(Array(addressMatches.enumerated()), id: \.offset) { _, item in
+                        Button {
+                            selectPlace(item)
+                        } label: {
+                            Label {
+                                Text(item.address?.fullAddress ?? item.name ?? "Map result")
+                                    .foregroundStyle(.ypText)
+                                    .multilineTextAlignment(.leading)
+                            } icon: {
+                                Image(systemName: "mappin").foregroundStyle(.ypOrange)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .overlay {
-                        Image(systemName: "mappin")
-                            .font(.system(size: 28, weight: .bold))
-                            .foregroundStyle(.ypOrange)
-                            .shadow(radius: 3)
-                            .offset(y: -14)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
+                    if let selectedPlace {
+                        Label(selectedPlace.address?.fullAddress ?? selectedPlace.name ?? "Selected address",
+                              systemImage: "checkmark.circle.fill")
+                            .font(.ui(14, .medium))
+                            .foregroundStyle(.ypTealText)
                     }
-                    .frame(height: 280)
-                    .listRowInsets(EdgeInsets())
-
+                    placeMap
                     if let ownLocation {
                         Button {
-                            withAnimation {
-                                position = .region(MKCoordinateRegion(center: ownLocation.coordinate,
-                                                                      latitudinalMeters: 500, longitudinalMeters: 500))
-                            }
+                            resetAddressSearch()
+                            selectedPlace = nil
+                            movePin(to: ownLocation.coordinate)
                         } label: {
                             Label("Use my location", systemImage: "location.fill")
                         }
                     }
                     VStack(alignment: .leading, spacing: 6) {
-                        LabeledContent("Radius", value: "\(Int(radius)) m")
+                        LabeledContent("Attendance radius") {
+                            Text(radius.formatted(.number.precision(.fractionLength(0))) + " m")
+                                .monospacedDigit()
+                                .foregroundStyle(.ypOrangeText)
+                        }
                         Slider(value: $radius, in: 25...500, step: 5) {
-                            Text("Radius")
+                            Text("Attendance radius")
                         }
                     }
+                    .padding(.vertical, 2)
                 } header: {
                     Text("Place")
                 } footer: {
-                    Text("Move the map to put the pin on the spot. Anyone inside the circle while the event is on counts as there.")
+                    Text("Drag the map to adjust the pin. People inside the circle count as attending.")
                 }
                 .listRowBackground(Color.ypSurface)
 
-                Section {
+                Section("Schedule") {
                     DatePicker("Starts", selection: $start)
                     DatePicker("Ends", selection: $end, in: start...)
-                } header: {
-                    Text("Time")
-                } footer: {
-                    if let error {
-                        Text(error).foregroundStyle(.ypPinkText)
-                    } else {
-                        Text("Apps lock only between these times. Events can last up to 7 days.")
-                    }
                 }
                 .listRowBackground(Color.ypSurface)
+
+                if let error {
+                    Section {
+                        Label(error, systemImage: "exclamationmark.circle")
+                            .foregroundStyle(.ypPinkText)
+                    }
+                    .listRowBackground(Color.ypSurface)
+                }
             }
+            .disabled(isCreating)
             .scrollContentBackground(.hidden)
             .background(.ypBackground)
-            .navigationTitle("New event")
+            .navigationTitle("Create event")
             .navigationBarTitleDisplayMode(.inline)
+            .task(id: submittedAddress) {
+                guard let submittedAddress else { return }
+                await findAddress(submittedAddress)
+            }
             .onChange(of: start) { _, newStart in
                 if end <= newStart { end = newStart.addingTimeInterval(2 * 3600) }
             }
@@ -568,7 +595,8 @@ struct CreateEventSheet: View {
                         ProgressView()
                     } else {
                         Button("Create", role: .confirm, action: create)
-                            .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                      || !addressQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
             }
@@ -577,7 +605,122 @@ struct CreateEventSheet: View {
         .interactiveDismissDisabled(isCreating)
     }
 
+    private var addressField: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.ypOrange)
+                .accessibilityHidden(true)
+            TextField("Search for an address", text: $addressQuery)
+                .focused($addressFocused)
+                .submitLabel(.search)
+                .onSubmit(submitAddress)
+                .onChange(of: addressQuery) {
+                    submittedAddress = nil
+                    addressMatches = []
+                    addressError = nil
+                }
+            if submittedAddress != nil && addressMatches.isEmpty && addressError == nil {
+                ProgressView().accessibilityLabel("Searching for address")
+            } else if !addressQuery.isEmpty {
+                Button("Clear address search", systemImage: "xmark.circle.fill", action: resetAddressSearch)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                if addressMatches.isEmpty {
+                    Button("Search", action: submitAddress)
+                        .buttonStyle(.borderless)
+                        .disabled(addressQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+    }
+
+    private var placeMap: some View {
+        Map(position: $position) {
+            MapCircle(center: center, radius: radius)
+                .foregroundStyle(Color.ypOrange.opacity(0.22))
+                .stroke(Color.ypOrange, lineWidth: 2)
+            UserAnnotation()
+        }
+        .mapStyle(.standard(pointsOfInterest: .excludingAll))
+        .onMapCameraChange(frequency: .continuous) { context in
+            guard position.positionedByUser else { return }
+            center = context.region.center
+            if let selectedPlace,
+               selectedPlace.location.distance(from: CLLocation(latitude: center.latitude,
+                                                                longitude: center.longitude)) > 5 {
+                self.selectedPlace = nil
+            }
+        }
+        .overlay {
+            Image(systemName: "mappin.circle.fill")
+                .font(.system(size: 28, weight: .semibold))
+                .foregroundStyle(.white, .ypOrange)
+                .shadow(radius: 3)
+                .offset(y: -14)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .frame(height: 216)
+        .listRowInsets(EdgeInsets())
+    }
+
+    private func submitAddress() {
+        let query = addressQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty, submittedAddress == nil else { return }
+        addressError = nil
+        addressFocused = false
+        submittedAddress = query
+    }
+
+    private func findAddress(_ query: String) async {
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = query
+        request.resultTypes = .address
+        if let region = position.region {
+            request.region = region
+        }
+        let search = MKLocalSearch(request: request)
+        do {
+            let response = try await search.start()
+            guard !Task.isCancelled, submittedAddress == query else { return }
+            addressMatches = Array(response.mapItems.prefix(5))
+            if addressMatches.isEmpty {
+                addressError = "No matching addresses. Try adding the city or postal code."
+                submittedAddress = nil
+            }
+        } catch {
+            guard !Task.isCancelled, submittedAddress == query else { return }
+            addressError = "Couldn’t find that address. Check the spelling or try again."
+            submittedAddress = nil
+        }
+    }
+
+    private func resetAddressSearch() {
+        addressQuery = ""
+        submittedAddress = nil
+        addressMatches = []
+        addressError = nil
+        addressFocused = false
+    }
+
+    private func selectPlace(_ item: MKMapItem) {
+        selectedPlace = item
+        resetAddressSearch()
+        movePin(to: item.location.coordinate)
+    }
+
+    private func movePin(to coordinate: CLLocationCoordinate2D) {
+        center = coordinate
+        withAnimation {
+            position = .region(MKCoordinateRegion(center: coordinate,
+                                                  latitudinalMeters: max(500, radius * 3),
+                                                  longitudinalMeters: max(500, radius * 3)))
+        }
+    }
+
     private func create() {
+        guard !isCreating else { return }
         isCreating = true
         error = nil
         Task {
@@ -598,7 +741,7 @@ struct CreateEventSheet: View {
 
 // MARK: - Joining
 
-/// Joining through a `yoopa://event/…` invite (QR code, shared link or pasted link) from any screen.
+/// Joining through a `yoopa://event/…` invite (QR code or shared link) from any screen.
 struct EventInviteAcceptance: ViewModifier {
     let events: EventsManager
     let uid: String
@@ -648,7 +791,7 @@ struct EventInviteAcceptance: ViewModifier {
                 }
                 Button("Cancel", role: .cancel) { pendingInvite = nil }
             } message: { preview in
-                Text("Hosted by \(preview.ownerName), \(preview.start.formatted(date: .abbreviated, time: .shortened)). While you're there, your apps lock and your time is recorded.")
+                Text("Hosted by \(preview.ownerName), \(preview.start.formatted(date: .abbreviated, time: .shortened)). While you’re there, Yoopa records attendance and can lock your apps.")
             }
             .alert("Events", isPresented: Binding(
                 get: { events.actionError != nil }, set: { if !$0 { events.actionError = nil } }

@@ -89,6 +89,13 @@
         ".validate": "newData.isString() && newData.val() === auth.token.picture && newData.val().length <= 2048"
       }
     },
+    "hangoutAgeBands": {
+      "$uid": {
+        ".read": "auth != null && (auth.uid === $uid || (root.child('friendships').child($uid + ':' + auth.uid).exists() && !root.child('friendships').child($uid + ':' + auth.uid).child('removedAt').exists()) || (root.child('friendships').child(auth.uid + ':' + $uid).exists() && !root.child('friendships').child(auth.uid + ':' + $uid).child('removedAt').exists()))",
+        ".write": "auth != null && auth.uid === $uid",
+        ".validate": "newData.isString() && (newData.val() === 'child' || newData.val() === 'teen' || newData.val() === 'youngAdult' || newData.val() === 'adult')"
+      }
+    },
     "events": {
       "$eventId": {
         ".read": "auth != null && (data.child('owner').val() === auth.uid || root.child('eventMembers').child($eventId).child(auth.uid).exists())",

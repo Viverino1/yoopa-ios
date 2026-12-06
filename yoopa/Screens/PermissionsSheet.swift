@@ -18,6 +18,11 @@ struct PermissionsSheet: View {
     var message: String?
     var ghostMode = false
     var onGhostMode: (Bool) -> Void = { _ in }
+    var showsBackgroundIndicator = false
+    var hasAlwaysLocation = false
+    var onBackgroundIndicator: (Bool) -> Void = { _ in }
+    var blockingBreak: BlockingBreak?
+    var saveBlockingBreak: (BlockingBreak?) throws -> Void = { _ in }
     var onDebug: () -> Void = {}
     @Environment(\.dismiss) private var dismiss
 
@@ -42,12 +47,35 @@ struct PermissionsSheet: View {
                 } header: {
                     Text("Permissions")
                 } footer: {
-                    Text(message ?? "When a friend is within 50 m, Yoopa alerts you and locks your apps until you part ways.")
+                    Text(message ?? "Yoopa can alert you and lock apps when a friend is within 50 m.")
+                }
+                .listRowBackground(Color.ypSurface)
+
+                Section("App blocking") {
+                    NavigationLink {
+                        BlockingBreakEditor(window: blockingBreak, onSave: saveBlockingBreak)
+                    } label: {
+                        LabeledContent("Daily break", value: blockingBreak.map {
+                            let start = BlockingBreak.time(for: $0.start).formatted(date: .omitted, time: .shortened)
+                            let end = BlockingBreak.time(for: $0.end).formatted(date: .omitted, time: .shortened)
+                            return "\(start) – \(end)"
+                        } ?? "Off")
+                    }
                 }
                 .listRowBackground(Color.ypSurface)
 
                 Section("Privacy") {
                     LabeledContent("Who sees me on the map", value: "Friends")
+                    Toggle(isOn: Binding(get: { showsBackgroundIndicator }, set: onBackgroundIndicator)) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Background location indicator")
+                            Text(hasAlwaysLocation
+                                 ? "Show the blue indicator while Yoopa tracks in the background."
+                                 : "Choose Always location access to keep sharing in the background with the indicator off.")
+                                .font(.ui(12))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     Toggle(isOn: Binding(get: { ghostMode }, set: { onGhostMode($0) })) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Ghost mode")
@@ -77,6 +105,67 @@ struct PermissionsSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(role: .close) { dismiss() }
                 }
+            }
+        }
+    }
+}
+
+private struct BlockingBreakEditor: View {
+    let onSave: (BlockingBreak?) throws -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var enabled: Bool
+    @State private var start: Date
+    @State private var end: Date
+    @State private var error: String?
+
+    init(window: BlockingBreak?, onSave: @escaping (BlockingBreak?) throws -> Void) {
+        self.onSave = onSave
+        let hours = window ?? .defaultHours
+        _enabled = State(initialValue: window != nil)
+        _start = State(initialValue: BlockingBreak.time(for: hours.start))
+        _end = State(initialValue: BlockingBreak.time(for: hours.end))
+    }
+
+    private var draft: BlockingBreak {
+        BlockingBreak(start: BlockingBreak.minute(of: start), end: BlockingBreak.minute(of: end))
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Daily break", isOn: $enabled)
+                if enabled {
+                    DatePicker("Starts", selection: $start, displayedComponents: .hourAndMinute)
+                    DatePicker("Ends", selection: $end, displayedComponents: .hourAndMinute)
+                }
+            } footer: {
+                Text(enabled && !draft.isValid
+                     ? "Choose a break of at least 15 minutes."
+                     : "During this time, Yoopa keeps apps unlocked. Hangouts and event attendance still count.")
+            }
+            .listRowBackground(Color.ypSurface)
+            if let error {
+                Section {
+                    Text(error).foregroundStyle(.ypPinkText)
+                }
+                .listRowBackground(Color.ypSurface)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(.ypBackground)
+        .navigationTitle("Daily break")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Save") {
+                    do {
+                        try onSave(enabled ? draft : nil)
+                        dismiss()
+                    } catch {
+                        self.error = "Couldn’t schedule the break. Check that Yoopa has Screen Time access and try again."
+                    }
+                }
+                .disabled(enabled && !draft.isValid)
             }
         }
     }

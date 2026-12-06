@@ -70,8 +70,7 @@ struct MainShell: View {
             Tab("Events", systemImage: "calendar", value: .events) {
                 NavigationStack(path: $eventsPath) {
                     EventsScreen(events: events, presence: presence, locations: locations, uid: uid,
-                                 onCreate: { showsCreateEvent = true },
-                                 onOpenInvite: { pendingEventInvite = $0 })
+                                 onCreate: { showsCreateEvent = true })
                     .refreshable { await runtime.pullToRefresh() }
                     .navigationDestination(for: EventRoute.self) { route in
                         EventDetailScreen(events: events, presence: presence, locations: locations,
@@ -90,6 +89,8 @@ struct MainShell: View {
                         photoURL: user.photoURL,
                         friendCount: friends.friends.count,
                         history: proximity.history,
+                        uid: uid,
+                        friends: friends,
                         onSettings: openSettingsSheet,
                         onSignOut: signOut
                     )
@@ -138,6 +139,11 @@ struct MainShell: View {
         PermissionsSheet(items: permissionItems, message: proximity.settingMessage,
                          ghostMode: !locations.isUploadingLocation,
                          onGhostMode: { locations.updateLocationUploadPreference(!$0) },
+                         showsBackgroundIndicator: locations.showsBackgroundIndicator,
+                         hasAlwaysLocation: locations.hasAlwaysLocation,
+                         onBackgroundIndicator: locations.setBackgroundIndicator,
+                         blockingBreak: proximity.blockingBreak,
+                         saveBlockingBreak: proximity.saveBlockingBreak,
                          onDebug: { showsDebug = true })
             .sheet(isPresented: $showsDebug) {
                 LegacyDebugView(runtime: runtime)
@@ -149,7 +155,13 @@ struct MainShell: View {
         if let card = hangoutCard {
             LiveHangoutScreen(hangout: card, appsLocked: proximity.appsLocked,
                               unlocked: proximity.unlockedForCurrentHangout,
-                              onLeaveEarly: { proximity.leaveEarly() },
+                              canRelock: proximity.canRelockHangout,
+                              scheduledBreak: proximity.isBreakActive,
+                              uid: uid,
+                              location: locations.latestLocation,
+                              loadAgeBands: { await friends.hangoutAgeBands(friendIDs: $0, uid: uid) },
+                              onUnlock: { proximity.setHangoutUnlocked(true) },
+                              onRelock: { proximity.setHangoutUnlocked(false) },
                               onClose: { showsLive = false })
         } else {
             // The hangout ended while this was opening.

@@ -1,17 +1,43 @@
+import CoreLocation
 import SwiftUI
 
-/// Live hangout: the timer orb, who's in or left, a conversation prompt and "Leave early".
+/// Live hangout with its timer, attendees, activity ideas, and app locking controls.
 struct LiveHangoutScreen: View {
     let hangout: HangoutCard
     var appsLocked = false
     var unlocked = false
-    var onLeaveEarly: () -> Void = {}
+    var canRelock = false
+    var scheduledBreak = false
+    var uid: String?
+    var location: CLLocation?
+    var loadAgeBands: ([String]) async -> Set<HangoutAgeBand> = { _ in [] }
+    var onUnlock: () -> Void = {}
+    var onRelock: () -> Void = {}
     var onClose: () -> Void = {}
 
     @State private var confirmingLeave = false
 
     @State private var promptIndex = 0
     @State private var showsPrompt = true
+    @State private var place = HangoutPlace.automatic
+    @State private var inferredPlace: HangoutPlace?
+    @State private var idea: String?
+
+    private struct IdeaRequest: Equatable {
+        let friendIDs: [String]
+        let place: HangoutPlace
+        let index: Int
+    }
+
+    private var ideaRequest: IdeaRequest {
+        IdeaRequest(friendIDs: hangout.people.filter { !$0.isMe }.map(\.id).sorted(),
+                    place: place, index: promptIndex)
+    }
+
+    private var ownAgeBands: Set<HangoutAgeBand> {
+        guard let uid, let band = HangoutProfile.ageBand(uid) else { return [] }
+        return [band]
+    }
 
     /// The banner and "Left" status come from people who moved away during this hangout.
     private var latestDeparture: HangoutCard.Departure? {
@@ -148,12 +174,24 @@ struct LiveHangoutScreen: View {
                 .textCase(.uppercase)
                 .foregroundStyle(.ypOrangeText)
                 .accessibilityAddTraits(.isHeader)
-            // TODO: data — no ChatGPT/OpenAI integration exists; prompts rotate from PlaceholderData.
-            Text(PlaceholderData.prompts[promptIndex % PlaceholderData.prompts.count])
+            Text(idea ?? HangoutIdeaContext(people: hangout.people.count,
+                                           place: place == .automatic ? inferredPlace : place,
+                                           ages: ownAgeBands).localIdea(index: promptIndex))
                 .font(.ui(17, .medium))
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
                 .contentTransition(.opacity)
+            Menu {
+                Picker("Place type", selection: $place) {
+                    ForEach(HangoutPlace.allCases) { option in
+                        Text(option.rawValue).tag(option)
+                    }
+                }
+            } label: {
+                Label(place == .automatic ? (inferredPlace.map { "Near \($0.rawValue.lowercased())" } ?? "Set place type")
+                      : place.rawValue, systemImage: "mappin.and.ellipse")
+                    .font(.ui(13, .medium))
+            }
             HStack(spacing: 8) {
                 Button {
                     withAnimation(.snappy) { promptIndex += 1 }
@@ -179,34 +217,61 @@ struct LiveHangoutScreen: View {
         }
         .padding(16)
         .yoopaCard(cornerRadius: 24, stroke: 0.07)
+        .task(id: ideaRequest) { await refreshIdea(for: ideaRequest) }
+    }
+
+    private func refreshIdea(for request: IdeaRequest) async {
+        let manualPlace = request.place == .automatic ? nil : request.place
+        inferredPlace = nil
+        idea = HangoutIdeaContext(people: hangout.people.count, place: manualPlace, ages: ownAgeBands)
+            .localIdea(index: request.index)
+        async let automaticPlace = manualPlace == nil ? HangoutPlace.nearby(location) : nil
+        async let friendAges = loadAgeBands(request.friendIDs)
+        let (resolvedPlace, knownAges) = await (automaticPlace, friendAges)
+        guard !Task.isCancelled, ideaRequest == request else { return }
+        inferredPlace = resolvedPlace
+        let context = HangoutIdeaContext(people: request.friendIDs.count + 1, place: manualPlace ?? resolvedPlace,
+                                         ages: ownAgeBands.union(knownAges))
+        idea = context.localIdea(index: request.index)
+        guard let uid, let generated = await HangoutIdeaService.idea(for: context, variation: request.index, uid: uid),
+              !Task.isCancelled, ideaRequest == request else { return }
+        withAnimation(.snappy) { idea = generated }
     }
 
     private var leaveEarly: some View {
         VStack(spacing: 6) {
-            if unlocked {
-                Label("Your apps are unlocked until this hangout ends", systemImage: "lock.open.fill")
+            if scheduledBreak {
+                Label("Apps are unlocked during your daily break", systemImage: "clock")
                     .font(.ui(14, .medium))
                     .foregroundStyle(.secondary)
-            } else {
+            } else if unlocked {
+                Button(action: onRelock) {
+                    Label("Lock apps again", systemImage: "lock.fill")
+                        .font(.ui(15, .semibold))
+                }
+                .buttonStyle(.glass)
+                .controlSize(.large)
+                .disabled(!canRelock)
+            } else if appsLocked {
                 Button { confirmingLeave = true } label: {
-                    Text("Leave early").font(.ui(15, .semibold))
+                    Label("Unlock apps", systemImage: "lock.open")
+                        .font(.ui(15, .semibold))
                 }
                 .buttonStyle(.glass)
                 .tint(.ypPink)
                 .controlSize(.large)
-                .disabled(!appsLocked)
-                Text(appsLocked ? "Unlocks your apps until everyone here parts ways. Calls still come through."
-                     : "Turn on Screen Time in Settings to lock apps during hangouts.")
+            } else {
+                Text("Turn on Screen Time in Settings to lock apps during hangouts.")
                     .font(.ui(12))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
         }
         .confirmationDialog("Unlock your apps early?", isPresented: $confirmingLeave, titleVisibility: .visible) {
-            Button("Unlock apps", role: .destructive, action: onLeaveEarly)
+            Button("Unlock apps", role: .destructive, action: onUnlock)
             Button("Stay", role: .cancel) {}
         } message: {
-            Text("Apps lock again the next time a friend is within 50 m.")
+            Text("You can lock apps again here anytime during this hangout.")
         }
     }
 }

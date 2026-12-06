@@ -386,7 +386,7 @@ final class EventPresence {
                     if !wasInside {
                         visit.currentStart = now
                         onNotify?("You're at \(event.name)",
-                                  "Your apps are locked while you're here, and your time is being recorded.")
+                                  "Yoopa is recording your time here.")
                     }
                     visit.lastInside = now
                 } else if wasInside {

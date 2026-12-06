@@ -7,6 +7,8 @@ struct ProfileScreen: View {
     var photoURL: URL?
     let friendCount: Int
     var history: [HangoutRecord] = []
+    var uid: String?
+    var friends: FriendsManager?
     var onSettings: () -> Void = {}
     var onSignOut: () -> Void = {}
 
@@ -24,6 +26,17 @@ struct ProfileScreen: View {
                 stats
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
+            }
+
+            if let uid, let friends {
+                Section {
+                    NavigationLink {
+                        HangoutProfileSettings(uid: uid, friends: friends)
+                    } label: {
+                        Label("Age & hangout ideas", systemImage: "sparkles")
+                    }
+                }
+                .listRowBackground(Color.ypSurface)
             }
 
             Section("Recent hangouts") {

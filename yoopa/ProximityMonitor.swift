@@ -1,7 +1,7 @@
 import ActivityKit
 import CoreLocation
 import FamilyControls
-import ManagedSettings
+import DeviceActivity
 import Observation
 import UserNotifications
 import UIKit
@@ -59,7 +59,9 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
     private(set) var unlockedForCurrentHangout = false
     var onPermissionsChanged: (() -> Void)?
 
-    private let shields = ManagedSettingsStore(named: .init("yoopa-proximity"))
+    private(set) var blockingBreak = BlockingSchedule.window
+    private(set) var isBreakActive = BlockingSchedule.window?.contains(.now) ?? false
+    private let activityCenter = DeviceActivityCenter()
     private var previousState: ProximityActivityAttributes.ContentState?
     private var lastActivityUpdate = Date.distantPast
     private var currentActivity: Activity<ProximityActivityAttributes>?
@@ -76,9 +78,9 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
     nonisolated static let enterDistance: Double = 50
     nonisolated static let exitDistance: Double = 60
 
-    var appsLocked: Bool {
-        hangout != nil && blockingAuthorized && !unlockedForCurrentHangout
-    }
+    private var hangoutNeedsShield: Bool { hangout != nil && !unlockedForCurrentHangout }
+
+    var appsLocked: Bool { blockingAuthorized && hangoutNeedsShield && !isBreakActive }
 
     /// True while you're inside an event that's happening now; set by the runtime.
     var atEvent = false {
@@ -87,7 +89,7 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
 
     /// Shields are on for a hangout or an event.
     var shieldsOn: Bool {
-        blockingAuthorized && (appsLocked || atEvent)
+        blockingAuthorized && (hangout != nil || atEvent) && !unlockedForCurrentHangout && !isBreakActive
     }
 
     override init() {
@@ -118,6 +120,15 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
             blockingAuthorized = AuthorizationCenter.shared.authorizationStatus == .approved
             settingMessage = nil
             applyShields()
+#if !targetEnvironment(simulator)
+            if let blockingBreak, !activityCenter.activities.contains(BlockingSchedule.activity) {
+                do {
+                    try activityCenter.startMonitoring(BlockingSchedule.activity, during: blockingBreak.schedule)
+                } catch {
+                    settingMessage = "Couldn’t resume your daily break. Open Daily break and save it again."
+                }
+            }
+#endif
         } catch {
             blockingAuthorized = AuthorizationCenter.shared.authorizationStatus == .approved
 #if targetEnvironment(simulator)
@@ -128,13 +139,17 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    /// Unlocks apps until everyone currently here has left.
-    func leaveEarly() {
-        guard hangout != nil else { return }
-        unlockedForCurrentHangout = true
+    func setHangoutUnlocked(_ unlocked: Bool) {
+        guard let hangout, unlocked != unlockedForCurrentHangout else { return }
+        guard unlocked ? appsLocked : canRelockHangout else { return }
+        unlockedForCurrentHangout = unlocked
         applyShields()
-        previousState = nil
-        if let hangout { syncLiveActivity(state(for: hangout), staleDate: nil, now: .now) }
+        let now = Date.now
+        syncLiveActivity(state(for: hangout), staleDate: now.addingTimeInterval(Self.gracePeriod), now: now)
+    }
+
+    var canRelockHangout: Bool {
+        hangout != nil && blockingAuthorized && !isBreakActive && unlockedForCurrentHangout
     }
 
     // MARK: Account and persistence
@@ -160,7 +175,9 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
             }
         }
         applyShields()
-        syncLiveActivity(nil, staleDate: nil, now: .now)
+        if nearbySince.isEmpty {
+            syncLiveActivity(nil, staleDate: nil, now: .now)
+        }
     }
 
     private func key(_ name: String, _ uid: String) -> String { "\(name).\(uid)" }
@@ -190,6 +207,7 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
             endHangout(now: now, notifyLeaves: false)
             return
         }
+        refreshBreakStatus(at: now)
         let ownValid = own.map { valid($0.timestamp, at: now) && (0...100).contains($0.horizontalAccuracy) } ?? false
 
         var next = nearbySince
@@ -226,7 +244,7 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
         if !arrived.isEmpty {
             let arrivedNames = arrived.compactMap { names[$0] }.map(Self.firstName).sorted()
             notify(title: ListFormatter.localizedString(byJoining: arrivedNames) + (arrived.count == 1 ? " is nearby" : " are nearby"),
-                   body: blockingAuthorized ? "You're together. Your apps are locked until you part ways." : "You're together. Put the phone down!")
+                   body: blockingAuthorized && !isBreakActive ? "You're together. Your apps are locked until you part ways." : "You're together!")
         }
         if !left.isEmpty, !next.isEmpty {
             let leftNames = left.compactMap { names[$0] }.map(Self.firstName).sorted()
@@ -246,7 +264,7 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
             let updated = Hangout(people: people, departures: departures, since: people[0].since,
                                   latitude: coordinate.latitude, longitude: coordinate.longitude)
             if updated != hangout { hangout = updated }
-            let stale = ownValid ? nil : now.addingTimeInterval(Self.gracePeriod)
+            let stale = now.addingTimeInterval(Self.gracePeriod)
             syncLiveActivity(state(for: updated), staleDate: stale, now: now)
         }
         if next != [:] || !previous.isEmpty { persistNearby() }
@@ -272,7 +290,7 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
             friendNames: hangout.people.map { Self.firstName($0.name) }.joined(separator: ", "),
             friendCount: hangout.people.count,
             togetherSince: hangout.since,
-            appsLocked: appsLocked
+            appsLocked: shieldsOn
         )
     }
 
@@ -291,19 +309,49 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
 
     // MARK: App blocking
 
-    /// While at least one friend is within 50 m, or you're at an event, every app is shielded.
+    enum BlockingBreakError: Error {
+        case invalidTime
+    }
+
+    func saveBlockingBreak(_ window: BlockingBreak?) throws {
+        if let window {
+            guard window.isValid else { throw BlockingBreakError.invalidTime }
+#if !targetEnvironment(simulator)
+            try activityCenter.startMonitoring(BlockingSchedule.activity, during: window.schedule)
+#endif
+        } else {
+            activityCenter.stopMonitoring([BlockingSchedule.activity])
+        }
+        BlockingSchedule.window = window
+        blockingBreak = window
+        refreshBreakStatus()
+    }
+
+    func refreshBreakStatus(at now: Date = .now) {
+        let active = blockingBreak?.contains(now) ?? false
+        guard isBreakActive != active else { return }
+        isBreakActive = active
+        applyShields()
+        if let hangout {
+            syncLiveActivity(state(for: hangout), staleDate: now.addingTimeInterval(Self.gracePeriod), now: now)
+        }
+    }
+
     private func applyShields() {
-        let lock = shieldsOn && AuthorizationCenter.shared.authorizationStatus == .approved
-        // Touch ManagedSettings only when the state changes; it is slow and runs every few seconds.
+        let wantsLock = accountID != nil && (hangout != nil || atEvent) && !unlockedForCurrentHangout
+            && AuthorizationCenter.shared.authorizationStatus == .approved
+        let expiry = BlockingSchedule.lockExpiry
+        let now = Date.now
+        if wantsLock && expiry.timeIntervalSince(now) < 30 {
+            BlockingSchedule.lockExpiry = now.addingTimeInterval(Self.gracePeriod)
+        } else if !wantsLock && expiry != .distantPast {
+            BlockingSchedule.lockExpiry = .distantPast
+        }
+
+        let lock = wantsLock && !isBreakActive
         guard lock != shieldsApplied else { return }
         shieldsApplied = lock
-        if lock {
-            shields.shield.applications = nil
-            shields.shield.applicationCategories = .all()
-            shields.shield.webDomainCategories = .all()
-        } else {
-            shields.clearAllSettings()
-        }
+        BlockingSchedule.applyShield(lock)
     }
 
     // MARK: Notifications
@@ -341,7 +389,8 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
             if let state {
                 guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
                 let content = ActivityContent(state: state, staleDate: staleDate)
-                if let activity = currentActivity ?? Activity<ProximityActivityAttributes>.activities.first {
+                let activities = Activity<ProximityActivityAttributes>.activities
+                if let activity = activities.first(where: { $0.activityState == .active || $0.activityState == .stale }) {
                     currentActivity = activity
                     await activity.update(content)
                 } else {

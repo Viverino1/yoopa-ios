@@ -230,6 +230,30 @@ final class FriendsManager {
         } catch {}
     }
 
+    func saveHangoutAgeBand(_ band: HangoutAgeBand?, uid: String) async throws {
+        let database = try await FriendsDatabase.connect(as: uid)
+        let path = "hangoutAgeBands/\(uid)"
+        if let band {
+            _ = try await database.request(path, method: "PUT", body: band.rawValue)
+        } else {
+            _ = try await database.request(path, method: "DELETE")
+        }
+    }
+
+    func hangoutAgeBands(friendIDs: [String], uid: String) async -> Set<HangoutAgeBand> {
+        guard !friendIDs.isEmpty, let database = try? await FriendsDatabase.connect(as: uid) else { return [] }
+        return await withTaskGroup(of: HangoutAgeBand?.self) { group in
+            for id in friendIDs {
+                group.addTask { try? await database.read(HangoutAgeBand.self, at: "hangoutAgeBands/\(id)") }
+            }
+            var bands: Set<HangoutAgeBand> = []
+            for await band in group {
+                if let band { bands.insert(band) }
+            }
+            return bands
+        }
+    }
+
     func photoURL(for friendID: String, uid: String) async -> URL? {
         guard let database = try? await FriendsDatabase.connect(as: uid),
               let value = try? await database.read(String.self, at: "profilePhotos/\(friendID)"),

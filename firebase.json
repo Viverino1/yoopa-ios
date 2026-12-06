@@ -1,0 +1,9 @@
+{
+  "database": {
+    "rules": "FirebaseRules/database.rules.json"
+  },
+  "functions": {
+    "source": "FirebaseFunctions",
+    "ignore": ["node_modules", ".git", "firebase-debug.log", "firebase-debug.*.log"]
+  }
+}

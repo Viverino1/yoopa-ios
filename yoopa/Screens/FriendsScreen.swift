@@ -48,14 +48,21 @@ struct FriendsScreen: View {
                     }
                 } else if friends.friends.isEmpty {
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("No friends yet. Show your QR code or send your invite link. Anyone who opens it becomes your friend.")
+                        Text("No friends yet")
+                            .font(.ui(17, .semibold))
+                        Text("Share your invite link or QR code to connect.")
                             .font(.ui(14))
                             .foregroundStyle(.secondary)
                         Button(action: onAddFriend) {
                             Label("Add friends", systemImage: "person.badge.plus")
+                                .labelStyle(.titleAndIcon)
                                 .font(.ui(15, .semibold))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.glassProminent)
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.ypOrangeText)
+                        .background(Color.ypOrange.opacity(0.14), in: .rect(cornerRadius: 14))
                     }
                     .padding(.vertical, 4)
                 }
@@ -90,7 +97,7 @@ struct FriendsScreen: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button("Add friends", systemImage: "person.badge.plus", action: onAddFriend)
-                    .buttonStyle(.glassProminent)
+                    .tint(.ypOrangeText)
             }
         }
     }
@@ -392,17 +399,15 @@ struct AddFriendSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var invite: FriendInvite?
     @State private var loadError: String?
-    @State private var pasted = ""
     @State private var pasteError: String?
-    @State private var copied = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 22) {
                     qrCard
-                    if let invite, let url = URL(string: invite.link) {
-                        HStack(spacing: 10) {
+                    HStack(spacing: 10) {
+                        if let invite, let url = URL(string: invite.link) {
                             ShareLink(item: url, subject: Text("Add me on Yoopa"),
                                       message: Text("Add me on Yoopa so our phones go down when we hang out:")) {
                                 Label("Share link", systemImage: "square.and.arrow.up")
@@ -410,19 +415,21 @@ struct AddFriendSheet: View {
                                     .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.glassProminent)
-                            Button {
-                                UIPasteboard.general.string = invite.link
-                                withAnimation { copied = true }
-                            } label: {
-                                Label(copied ? "Copied" : "Copy link", systemImage: copied ? "checkmark" : "doc.on.doc")
-                                    .font(.ui(15, .semibold))
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.glass)
                         }
-                        .controlSize(.large)
+                        Button(action: addPasted) {
+                            Label("Paste link", systemImage: "doc.on.clipboard")
+                                .font(.ui(15, .semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.glass)
                     }
-                    pasteCard
+                    .controlSize(.large)
+                    if let pasteError {
+                        Text(pasteError)
+                            .font(.ui(14))
+                            .foregroundStyle(.ypPinkText)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
                 .padding(.horizontal, YoopaLayout.horizontalPadding)
                 .padding(.vertical, 12)
@@ -473,43 +480,14 @@ struct AddFriendSheet: View {
         .yoopaCard(cornerRadius: 28)
     }
 
-    private var pasteCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Got a friend's link?")
-                .font(.ui(15, .semibold))
-            HStack(spacing: 8) {
-                TextField("yoopa://friend/…", text: $pasted)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .font(.ui(14))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(Color.ypSurface3, in: .rect(cornerRadius: 12))
-                    .submitLabel(.go)
-                    .onSubmit(addPasted)
-                Button("Add", action: addPasted)
-                    .buttonStyle(.glassProminent)
-                    .disabled(pasted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-            Button {
-                pasted = UIPasteboard.general.string ?? ""
-                addPasted()
-            } label: {
-                Label("Paste from clipboard", systemImage: "doc.on.clipboard")
-                    .font(.ui(14, .medium))
-            }
-            if let pasteError {
-                Text(pasteError).font(.ui(12)).foregroundStyle(.ypPinkText)
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .yoopaCard(cornerRadius: 24)
-    }
-
     private func addPasted() {
-        guard let parsed = FriendInvite(text: pasted) else {
-            pasteError = "That isn't a Yoopa invite link."
+        guard let text = UIPasteboard.general.string,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            pasteError = "Copy a Yoopa friend invite link, then tap Paste link."
+            return
+        }
+        guard let parsed = FriendInvite(text: text) else {
+            pasteError = "That isn’t a Yoopa friend invite link."
             return
         }
         guard parsed.owner != uid else {
@@ -517,7 +495,6 @@ struct AddFriendSheet: View {
             return
         }
         pasteError = nil
-        pasted = ""
         dismiss()
         onOpenInvite(parsed)
     }

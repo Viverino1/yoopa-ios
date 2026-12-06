@@ -21,6 +21,7 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
     private(set) var isUploadingLocation = false {
         didSet { onTrackingChanged?() }
     }
+    private(set) var showsBackgroundIndicator = UserDefaults.standard.bool(forKey: "showsBackgroundLocationIndicator")
     private(set) var hasAlwaysLocation = false
     /// Proximity needs ≤25 m fixes, so reduced accuracy breaks hangout detection.
     private(set) var hasPreciseLocation = false
@@ -38,8 +39,6 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
     private let locationManager = CLLocationManager()
     private var locationUploadTask: BackgroundWork?
     private var backgroundLocationEnabled = false
-    /// Keeps Core Location delivering fixes while the phone is locked, even with When In Use access.
-    private var backgroundSession: CLBackgroundActivitySession?
     private var monitoringSignificantChanges = false
     private var locationUploadGeneration = UUID()
     private var lastLocationUploadAttempt = Date.distantPast
@@ -76,6 +75,7 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
     }
 
     func resumeLocationUpdates() {
+        updateBackgroundLocation()
         guard isUploadingLocation else { return }
         switch locationManager.authorizationStatus {
         case .notDetermined:
@@ -87,8 +87,7 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
                 locationManager.startUpdatingLocation()
             }
         case .authorizedWhenInUse:
-            // An active background session lets When In Use updates continue (and restart) while locked.
-            if UIApplication.shared.applicationState != .background || backgroundSession != nil {
+            if UIApplication.shared.applicationState != .background || locationManager.allowsBackgroundLocationUpdates {
                 locationManager.startUpdatingLocation()
             }
         case .denied, .restricted:
@@ -106,15 +105,20 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
     func configureBackgroundLocation(_ enabled: Bool) {
         guard enabled != backgroundLocationEnabled else { return }
         backgroundLocationEnabled = enabled
-        locationManager.allowsBackgroundLocationUpdates = enabled
-        locationManager.showsBackgroundLocationIndicator = enabled
-        if enabled {
-            if backgroundSession == nil { backgroundSession = CLBackgroundActivitySession() }
-        } else {
-            backgroundSession?.invalidate()
-            backgroundSession = nil
-        }
         resumeLocationUpdates()
+    }
+
+    func setBackgroundIndicator(_ enabled: Bool) {
+        showsBackgroundIndicator = enabled
+        UserDefaults.standard.set(enabled, forKey: "showsBackgroundLocationIndicator")
+        resumeLocationUpdates()
+    }
+
+    private func updateBackgroundLocation() {
+        // iOS requires the indicator for When In Use background access. Always can run with it off.
+        let authorized = hasAlwaysLocation || (authorizationStatus == .authorizedWhenInUse && showsBackgroundIndicator)
+        locationManager.showsBackgroundLocationIndicator = showsBackgroundIndicator
+        locationManager.allowsBackgroundLocationUpdates = backgroundLocationEnabled && isUploadingLocation && authorized
     }
 
     func requestAlwaysLocation() {
@@ -226,6 +230,7 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
             lastLocationUploadAttempt = .distantPast
             locationUploadStatus = ""
             locationManager.stopUpdatingLocation()
+            updateBackgroundLocation()
             updateSignificantLocationMonitoring()
         }
     }

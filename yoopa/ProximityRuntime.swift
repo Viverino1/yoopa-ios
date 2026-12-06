@@ -23,13 +23,17 @@ final class ProximityRuntime {
     private var refreshWork: BackgroundWork?
     private var refreshAgain = false
     private var lastRefresh = Date.distantPast
-    private var foreground = false
     private var eventsWork: BackgroundWork?
     private var lastEventsRefresh = Date.distantPast
     private var attendanceWork: [String: BackgroundWork] = [:]
 
     init() {
-        locations.onSample = { [weak self] in self?.evaluate() }
+        locations.onSample = { [weak self] in
+            guard let self else { return }
+            self.refreshFriends()
+            self.refreshEvents()
+            self.evaluate()
+        }
         locations.onUploaded = { [weak self] in self?.refreshFriends(force: true) }
         locations.onTrackingChanged = { [weak self] in self?.evaluate() }
         friends.onLocationsChanged = { [weak self] in self?.evaluate() }
@@ -55,8 +59,8 @@ final class ProximityRuntime {
     }
 
     func setForeground(_ active: Bool) {
-        foreground = active
         if active {
+            proximity.refreshBreakStatus()
             locations.resumeLocationUpdates()
             refreshFriends(force: true)
             refreshEvents(force: true)
@@ -86,6 +90,7 @@ final class ProximityRuntime {
             eventsWork = nil
             attendanceWork.values.forEach { $0.cancel() }
             attendanceWork = [:]
+            refreshAgain = false
             lastRefresh = .distantPast
             lastEventsRefresh = .distantPast
             user = nil
@@ -165,7 +170,7 @@ final class ProximityRuntime {
         refreshWork = BackgroundWork(name: "Pull friend locations") { [weak self] in
             guard let self else { return }
             await self.friends.refreshLocations(uid: uid)
-            guard self.user?.uid == uid else { return }
+            guard !Task.isCancelled, self.user?.uid == uid else { return }
             self.refreshWork = nil
             self.evaluate()
             if self.refreshAgain {
@@ -177,13 +182,17 @@ final class ProximityRuntime {
 
     /// Events change rarely: pull them every minute, and right away on launch, foreground and pull-to-refresh.
     private func refreshEvents(force: Bool = false) {
-        guard let uid = user?.uid, eventsWork == nil,
-              force || Date.now.timeIntervalSince(lastEventsRefresh) >= 60 else { return }
+        guard let uid = user?.uid else { return }
+        if eventsWork != nil, Date.now.timeIntervalSince(lastEventsRefresh) > 60 {
+            eventsWork?.cancel()
+            eventsWork = nil
+        }
+        guard eventsWork == nil, force || Date.now.timeIntervalSince(lastEventsRefresh) >= 60 else { return }
         lastEventsRefresh = .now
         eventsWork = BackgroundWork(name: "Pull events") { [weak self] in
             guard let self else { return }
             await self.events.refresh(uid: uid)
-            guard self.user?.uid == uid else { return }
+            guard !Task.isCancelled, self.user?.uid == uid else { return }
             self.eventsWork = nil
             self.evaluate()
         }
@@ -200,6 +209,7 @@ final class ProximityRuntime {
     }
 
     private func evaluate() {
+        proximity.refreshBreakStatus()
         let enabled = user != nil && locations.isUploadingLocation
         if events.hasLoaded || user == nil {
             presence.update(events: events.events, own: locations.latestLocation, enabled: enabled)
