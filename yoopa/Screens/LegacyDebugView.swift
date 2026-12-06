@@ -63,6 +63,23 @@ struct LegacyDebugView: View {
                 }
                 .font(.footnote)
 
+                Section("Events") {
+                    LabeledContent("Joined", value: "\(runtime.events.events.count)")
+                    LabeledContent("At an event now", value: runtime.presence.presentIDs.isEmpty ? "No" : "Yes")
+                    Text("Last event pull: \(age(runtime.events.lastPulled, now: .now))")
+                    ForEach(runtime.events.events) { event in
+                        LabeledContent(event.name) {
+                            if let meters = event.distance(from: manager.latestLocation) {
+                                Text("\(Int(meters.rounded())) m / \(Int(event.radius)) m\(event.isLive() ? "" : " · not live")")
+                                    .monospacedDigit()
+                            } else {
+                                Text("—")
+                            }
+                        }
+                    }
+                }
+                .font(.footnote)
+
 #if DEBUG
                 Section {
                     Button("Simulated friend 20 m away") {

@@ -13,6 +13,8 @@ final class ProximityRuntime {
     let locations = LocationUploadManager()
     let friends = FriendsManager()
     let proximity = ProximityMonitor()
+    let events = EventsManager()
+    let presence = EventPresence()
     private(set) var user: FirebaseAuth.User?
     var accountError: String?
 
@@ -22,6 +24,9 @@ final class ProximityRuntime {
     private var refreshAgain = false
     private var lastRefresh = Date.distantPast
     private var foreground = false
+    private var eventsWork: BackgroundWork?
+    private var lastEventsRefresh = Date.distantPast
+    private var attendanceWork: [String: BackgroundWork] = [:]
 
     init() {
         locations.onSample = { [weak self] in self?.evaluate() }
@@ -29,6 +34,11 @@ final class ProximityRuntime {
         locations.onTrackingChanged = { [weak self] in self?.evaluate() }
         friends.onLocationsChanged = { [weak self] in self?.evaluate() }
         proximity.onPermissionsChanged = { [weak self] in self?.configureLocation() }
+        events.onEventsChanged = { [weak self] in self?.evaluate() }
+        presence.onNotify = { [weak self] title, body in self?.proximity.notify(title: title, body: body) }
+        presence.onAttendance = { [weak self] eventID, seconds, present in
+            self?.uploadAttendance(eventID: eventID, seconds: seconds, present: present)
+        }
     }
 
     func start() {
@@ -49,6 +59,7 @@ final class ProximityRuntime {
         if active {
             locations.resumeLocationUpdates()
             refreshFriends(force: true)
+            refreshEvents(force: true)
             Task { await proximity.refreshPermissions() }
         }
         updateHeartbeat()
@@ -56,7 +67,10 @@ final class ProximityRuntime {
 
     func pullToRefresh() async {
         guard let uid = user?.uid else { return }
-        await friends.refreshLocations(uid: uid)
+        async let friendsPull: Void = friends.refreshLocations(uid: uid)
+        async let eventsPull: Void = events.refresh(uid: uid)
+        _ = await (friendsPull, eventsPull)
+        lastEventsRefresh = .now
         evaluate()
     }
 
@@ -68,15 +82,23 @@ final class ProximityRuntime {
         if user?.uid != accepted?.uid {
             refreshWork?.cancel()
             refreshWork = nil
+            eventsWork?.cancel()
+            eventsWork = nil
+            attendanceWork.values.forEach { $0.cancel() }
+            attendanceWork = [:]
             lastRefresh = .distantPast
+            lastEventsRefresh = .distantPast
             user = nil
             friends.reset()
+            events.reset()
+            presence.setAccount(accepted?.uid)
             proximity.setAccount(accepted?.uid)
             user = accepted
             locations.setAccount(accepted?.uid)
             configureLocation()
             if let uid = accepted?.uid {
                 refreshFriends(force: true)
+                refreshEvents(force: true)
                 Task { await friends.publishProfile(uid: uid) }
             }
         } else {
@@ -93,13 +115,15 @@ final class ProximityRuntime {
     }
 
     private func configureLocation() {
-        locations.configureBackgroundLocation(user != nil && proximity.usesBackgroundLocation)
+        // Sharing is the whole app, so it runs in the background whenever someone is signed in.
+        locations.configureBackgroundLocation(user != nil)
         updateHeartbeat()
     }
 
     /// Keeps uploads and pulls going even when the phone is stationary and Core Location goes quiet.
+    /// Background location keeps the process running while locked, so this loop runs in the pocket too.
     private func updateHeartbeat() {
-        guard user != nil, foreground || proximity.usesBackgroundLocation else {
+        guard user != nil else {
             heartbeat?.cancel()
             heartbeat = nil
             return
@@ -115,10 +139,11 @@ final class ProximityRuntime {
                 guard let self else { return }
                 self.locations.uploadLatestIfDue()
 #if targetEnvironment(simulator)
-                if self.foreground { self.locations.refreshSimulatedLocation() }
+                self.locations.refreshSimulatedLocation()
 #endif
                 // Pull even if the upload is failing, so friends' moves still show up.
                 self.refreshFriends()
+                self.refreshEvents()
                 self.evaluate()
             }
         }
@@ -150,10 +175,38 @@ final class ProximityRuntime {
         }
     }
 
+    /// Events change rarely: pull them every minute, and right away on launch, foreground and pull-to-refresh.
+    private func refreshEvents(force: Bool = false) {
+        guard let uid = user?.uid, eventsWork == nil,
+              force || Date.now.timeIntervalSince(lastEventsRefresh) >= 60 else { return }
+        lastEventsRefresh = .now
+        eventsWork = BackgroundWork(name: "Pull events") { [weak self] in
+            guard let self else { return }
+            await self.events.refresh(uid: uid)
+            guard self.user?.uid == uid else { return }
+            self.eventsWork = nil
+            self.evaluate()
+        }
+    }
+
+    private func uploadAttendance(eventID: String, seconds: Double, present: Bool) {
+        guard let uid = user?.uid else { return }
+        attendanceWork[eventID]?.cancel()
+        attendanceWork[eventID] = BackgroundWork(name: "Upload attendance") { [weak self] in
+            guard let self else { return }
+            await self.events.uploadAttendance(eventID: eventID, seconds: seconds, present: present, uid: uid)
+            self.attendanceWork[eventID] = nil
+        }
+    }
+
     private func evaluate() {
+        let enabled = user != nil && locations.isUploadingLocation
+        if events.hasLoaded || user == nil {
+            presence.update(events: events.events, own: locations.latestLocation, enabled: enabled)
+            proximity.atEvent = !presence.presentIDs.isEmpty
+        }
         // Until the first pull lands the friend list is empty, which would end a hangout restored from disk.
         guard friends.hasLoaded || user == nil else { return }
-        proximity.update(friends: friends.friends, own: locations.latestLocation,
-                         enabled: user != nil && locations.isUploadingLocation)
+        proximity.update(friends: friends.friends, own: locations.latestLocation, enabled: enabled)
     }
 }

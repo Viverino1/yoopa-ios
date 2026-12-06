@@ -88,6 +88,130 @@
         ".write": "auth != null && auth.uid === $uid",
         ".validate": "newData.isString() && newData.val() === auth.token.picture && newData.val().length <= 2048"
       }
+    },
+    "events": {
+      "$eventId": {
+        ".read": "auth != null && (data.child('owner').val() === auth.uid || root.child('eventMembers').child($eventId).child(auth.uid).exists())",
+        ".write": "auth != null && $eventId.matches(/^[a-f0-9]{32}$/) && ((!data.exists() && newData.child('owner').val() === auth.uid) || (data.exists() && data.child('owner').val() === auth.uid && !newData.exists()))",
+        ".validate": "newData.hasChildren(['owner','ownerName','name','latitude','longitude','radius','startsAt','endsAt','inviteToken','createdAt'])",
+        "owner": {
+          ".validate": "newData.isString() && newData.val() === auth.uid"
+        },
+        "ownerName": {
+          ".validate": "(newData.val() === auth.token.name || (auth.token.name === null && newData.val() === 'Yoopa user'))"
+        },
+        "name": {
+          ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 80"
+        },
+        "latitude": {
+          ".validate": "newData.isNumber() && newData.val() >= -90 && newData.val() <= 90"
+        },
+        "longitude": {
+          ".validate": "newData.isNumber() && newData.val() >= -180 && newData.val() <= 180"
+        },
+        "radius": {
+          ".validate": "newData.isNumber() && newData.val() >= 20 && newData.val() <= 1000"
+        },
+        "startsAt": {
+          ".validate": "newData.isNumber()"
+        },
+        "endsAt": {
+          ".validate": "newData.isNumber() && newData.val() > newData.parent().child('startsAt').val() && newData.val() - newData.parent().child('startsAt').val() <= 604800000 && newData.val() > now"
+        },
+        "inviteToken": {
+          ".validate": "newData.isString() && newData.val().matches(/^[a-f0-9]{32}$/)"
+        },
+        "createdAt": {
+          ".validate": "newData.isNumber() && newData.val() === now"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
+    "eventInvites": {
+      "$eventId": {
+        ".write": "auth != null && !newData.exists() && root.child('events').child($eventId).child('owner').val() === auth.uid",
+        "$token": {
+          ".read": "auth != null && data.exists()",
+          ".write": "auth != null && !data.exists() && root.child('events').child($eventId).child('owner').val() === auth.uid && root.child('events').child($eventId).child('inviteToken').val() === $token",
+          ".validate": "newData.hasChildren(['eventName','ownerName','startsAt','endsAt','createdAt'])",
+          "eventName": {
+            ".validate": "newData.val() === root.child('events').child($eventId).child('name').val()"
+          },
+          "ownerName": {
+            ".validate": "newData.val() === root.child('events').child($eventId).child('ownerName').val()"
+          },
+          "startsAt": {
+            ".validate": "newData.val() === root.child('events').child($eventId).child('startsAt').val()"
+          },
+          "endsAt": {
+            ".validate": "newData.val() === root.child('events').child($eventId).child('endsAt').val()"
+          },
+          "createdAt": {
+            ".validate": "newData.isNumber() && newData.val() === now"
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      }
+    },
+    "eventMembers": {
+      "$eventId": {
+        ".read": "auth != null && (root.child('events').child($eventId).child('owner').val() === auth.uid || data.child(auth.uid).exists())",
+        ".write": "auth != null && !newData.exists() && root.child('events').child($eventId).child('owner').val() === auth.uid",
+        "$uid": {
+          ".write": "auth != null && auth.uid === $uid && ((!data.exists() && newData.exists() && root.child('events').child($eventId).exists() && root.child('events').child($eventId).child('endsAt').val() > now && (root.child('events').child($eventId).child('owner').val() === auth.uid || newData.child('invite').val() === root.child('events').child($eventId).child('inviteToken').val())) || (data.exists() && !newData.exists()))",
+          ".validate": "newData.hasChildren(['name','joinedAt'])",
+          "name": {
+            ".validate": "(newData.val() === auth.token.name || (auth.token.name === null && newData.val() === 'Yoopa user'))"
+          },
+          "joinedAt": {
+            ".validate": "newData.isNumber() && newData.val() === now"
+          },
+          "invite": {
+            ".validate": "newData.isString() && newData.val().matches(/^[a-f0-9]{32}$/)"
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      }
+    },
+    "userEvents": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "$eventId": {
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "$eventId.matches(/^[a-f0-9]{32}$/) && newData.isNumber() && newData.val() === now"
+        }
+      }
+    },
+    "eventAttendance": {
+      "$eventId": {
+        ".read": "auth != null && (root.child('events').child($eventId).child('owner').val() === auth.uid || root.child('eventMembers').child($eventId).child(auth.uid).exists())",
+        ".write": "auth != null && !newData.exists() && root.child('events').child($eventId).child('owner').val() === auth.uid",
+        "$uid": {
+          ".write": "auth != null && auth.uid === $uid && newData.exists() && root.child('eventMembers').child($eventId).child(auth.uid).exists()",
+          ".validate": "newData.hasChildren(['name','seconds','present','updatedAt'])",
+          "name": {
+            ".validate": "(newData.val() === auth.token.name || (auth.token.name === null && newData.val() === 'Yoopa user'))"
+          },
+          "seconds": {
+            ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 604800"
+          },
+          "present": {
+            ".validate": "newData.isBoolean()"
+          },
+          "updatedAt": {
+            ".validate": "newData.isNumber() && newData.val() === now"
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      }
     }
   }
 }

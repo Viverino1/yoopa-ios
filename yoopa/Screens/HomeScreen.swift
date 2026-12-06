@@ -5,6 +5,8 @@ import SwiftUI
 struct HomeScreen: View {
     let hangout: HangoutCard?
     let friends: [FriendPin]
+    var events: [YoopaEvent] = []
+    var presentEventIDs: Set<String> = []
     var hasOwnLocation = true
     var onInvite: () -> Void = {}
     var onOpenHangout: () -> Void = {}
@@ -13,6 +15,14 @@ struct HomeScreen: View {
 
     var body: some View {
         Map(position: $position) {
+            ForEach(events) { event in
+                let here = presentEventIDs.contains(event.id)
+                MapCircle(center: event.coordinate, radius: event.radius)
+                    .foregroundStyle((here ? Color.ypTeal : Color.ypOrange).opacity(0.18))
+                    .stroke(here ? Color.ypTeal : Color.ypOrange, lineWidth: 2)
+                Marker(event.name, systemImage: here ? "lock.fill" : "calendar", coordinate: event.coordinate)
+                    .tint(here ? .ypTeal : .ypOrange)
+            }
             UserAnnotation()
             ForEach(friends) { friend in
                 Annotation(Initials.firstName(friend.name), coordinate: friend.coordinate, anchor: .bottom) {

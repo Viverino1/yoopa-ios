@@ -76,12 +76,18 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
     nonisolated static let enterDistance: Double = 50
     nonisolated static let exitDistance: Double = 60
 
-    var usesBackgroundLocation: Bool {
-        alertsEnabled || blockingAuthorized
-    }
-
     var appsLocked: Bool {
         hangout != nil && blockingAuthorized && !unlockedForCurrentHangout
+    }
+
+    /// True while you're inside an event that's happening now; set by the runtime.
+    var atEvent = false {
+        didSet { if oldValue != atEvent { applyShields() } }
+    }
+
+    /// Shields are on for a hangout or an event.
+    var shieldsOn: Bool {
+        blockingAuthorized && (appsLocked || atEvent)
     }
 
     override init() {
@@ -285,9 +291,9 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
 
     // MARK: App blocking
 
-    /// While at least one friend is within 50 m, every app is shielded.
+    /// While at least one friend is within 50 m, or you're at an event, every app is shielded.
     private func applyShields() {
-        let lock = appsLocked && AuthorizationCenter.shared.authorizationStatus == .approved
+        let lock = shieldsOn && AuthorizationCenter.shared.authorizationStatus == .approved
         // Touch ManagedSettings only when the state changes; it is slow and runs every few seconds.
         guard lock != shieldsApplied else { return }
         shieldsApplied = lock
@@ -302,7 +308,7 @@ final class ProximityMonitor: NSObject, UNUserNotificationCenterDelegate {
 
     // MARK: Notifications
 
-    private func notify(title: String, body: String?) {
+    func notify(title: String, body: String?) {
         guard alertsEnabled else { return }
         let content = UNMutableNotificationContent()
         content.title = title

@@ -16,10 +16,13 @@ struct MainShell: View {
     @Bindable var runtime: ProximityRuntime
     let user: FirebaseAuth.User
     @Binding var pendingInvite: FriendInvite?
+    @Binding var pendingEventInvite: EventInvite?
 
     @State private var tab: MainTab = .map
     @State private var friendsPath: [String] = []
+    @State private var eventsPath: [EventRoute] = []
     @State private var showsAddFriend = false
+    @State private var showsCreateEvent = false
     @State private var showsLive = false
     @State private var showsSettings = false
     @State private var showsDebug = false
@@ -31,6 +34,8 @@ struct MainShell: View {
     private var proximity: ProximityMonitor { runtime.proximity }
     private var friends: FriendsManager { runtime.friends }
     private var locations: LocationUploadManager { runtime.locations }
+    private var events: EventsManager { runtime.events }
+    private var presence: EventPresence { runtime.presence }
 
     var body: some View {
         TabView(selection: $tab) {
@@ -38,6 +43,8 @@ struct MainShell: View {
                 HomeScreen(
                     hangout: hangoutCard,
                     friends: friendPins,
+                    events: events.events.filter { !$0.isOver() },
+                    presentEventIDs: presence.presentIDs,
                     hasOwnLocation: locations.latestLocation != nil || !locations.isUploadingLocation,
                     onInvite: { showsAddFriend = true },
                     onOpenHangout: { showsLive = true }
@@ -61,10 +68,19 @@ struct MainShell: View {
             .badge(proximity.nearbySince.count)
 
             Tab("Events", systemImage: "calendar", value: .events) {
-                NavigationStack {
-                    EventsScreen()
+                NavigationStack(path: $eventsPath) {
+                    EventsScreen(events: events, presence: presence, locations: locations, uid: uid,
+                                 onCreate: { showsCreateEvent = true },
+                                 onOpenInvite: { pendingEventInvite = $0 })
+                    .refreshable { await runtime.pullToRefresh() }
+                    .navigationDestination(for: EventRoute.self) { route in
+                        EventDetailScreen(events: events, presence: presence, locations: locations,
+                                          uid: uid, eventID: route.id,
+                                          appsLocked: proximity.shieldsOn)
+                    }
                 }
             }
+            .badge(presence.presentIDs.count)
 
             Tab("Profile", systemImage: "person.crop.circle.fill", value: .profile) {
                 NavigationStack {
@@ -86,10 +102,21 @@ struct MainShell: View {
             AddFriendSheet(friends: friends, uid: uid, name: user.displayName ?? "Yoopa",
                            onOpenInvite: { pendingInvite = $0 })
         }
+        .sheet(isPresented: $showsCreateEvent) {
+            CreateEventSheet(events: events, uid: uid, ownLocation: locations.latestLocation) { event in
+                tab = .events
+                eventsPath = [EventRoute(id: event.id)]
+            }
+        }
         .sheet(isPresented: $showsSettings) { settings }
         .fullScreenCover(isPresented: $showsLive) { live }
         .modifier(FriendInviteAcceptance(manager: friends, uid: uid, pendingInvite: $pendingInvite,
                                          onAccepted: { tab = .friends }))
+        .modifier(EventInviteAcceptance(events: events, uid: uid, pendingInvite: $pendingEventInvite,
+                                        onJoined: { id in
+                                            tab = .events
+                                            eventsPath = [EventRoute(id: id)]
+                                        }))
         .onChange(of: scenePhase) {
             if scenePhase == .active { liveActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled }
         }
@@ -144,7 +171,7 @@ struct MainShell: View {
     private var permissionItems: [PermissionItem] {
         [
             PermissionItem(
-                id: "screenTime", title: "Screen Time", subtitle: "Locks all apps while friends are near",
+                id: "screenTime", title: "Screen Time", subtitle: "Locks all apps with friends and at events",
                 systemImage: "hourglass", color: .ypOrange, isOn: proximity.blockingAuthorized
             ) { on in
                 if on { Task { await proximity.enableAppBlocking() } } else { openSystemSettings() }

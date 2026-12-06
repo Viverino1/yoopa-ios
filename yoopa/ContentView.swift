@@ -38,6 +38,8 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
     private let locationManager = CLLocationManager()
     private var locationUploadTask: BackgroundWork?
     private var backgroundLocationEnabled = false
+    /// Keeps Core Location delivering fixes while the phone is locked, even with When In Use access.
+    private var backgroundSession: CLBackgroundActivitySession?
     private var monitoringSignificantChanges = false
     private var locationUploadGeneration = UUID()
     private var lastLocationUploadAttempt = Date.distantPast
@@ -85,7 +87,8 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
                 locationManager.startUpdatingLocation()
             }
         case .authorizedWhenInUse:
-            if UIApplication.shared.applicationState != .background {
+            // An active background session lets When In Use updates continue (and restart) while locked.
+            if UIApplication.shared.applicationState != .background || backgroundSession != nil {
                 locationManager.startUpdatingLocation()
             }
         case .denied, .restricted:
@@ -99,14 +102,19 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
         updateSignificantLocationMonitoring()
     }
 
+    /// Uploads and friend pulls run while the phone is locked or Yoopa is in the background.
     func configureBackgroundLocation(_ enabled: Bool) {
-#if !targetEnvironment(simulator)
         guard enabled != backgroundLocationEnabled else { return }
         backgroundLocationEnabled = enabled
         locationManager.allowsBackgroundLocationUpdates = enabled
         locationManager.showsBackgroundLocationIndicator = enabled
+        if enabled {
+            if backgroundSession == nil { backgroundSession = CLBackgroundActivitySession() }
+        } else {
+            backgroundSession?.invalidate()
+            backgroundSession = nil
+        }
         resumeLocationUpdates()
-#endif
     }
 
     func requestAlwaysLocation() {
@@ -123,8 +131,8 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
         }
     }
 
+    /// Lets iOS relaunch Yoopa in the background after it was terminated (but not force-quit).
     private func updateSignificantLocationMonitoring() {
-#if !targetEnvironment(simulator)
         let enabled = isUploadingLocation && backgroundLocationEnabled && hasAlwaysLocation
             && CLLocationManager.significantLocationChangeMonitoringAvailable()
         guard enabled != monitoringSignificantChanges else { return }
@@ -134,7 +142,6 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
         } else {
             locationManager.stopMonitoringSignificantLocationChanges()
         }
-#endif
     }
 
 #if targetEnvironment(simulator)
@@ -314,12 +321,14 @@ final class LocationUploadManager: NSObject, CLLocationManagerDelegate {
 struct ContentView: View {
     @Bindable var runtime: ProximityRuntime
     @State private var pendingInvite: FriendInvite?
+    @State private var pendingEventInvite: EventInvite?
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
             if let user = runtime.user {
-                MainShell(runtime: runtime, user: user, pendingInvite: $pendingInvite)
+                MainShell(runtime: runtime, user: user, pendingInvite: $pendingInvite,
+                          pendingEventInvite: $pendingEventInvite)
                     .id(user.uid)
             } else {
                 AuthenticationView()
@@ -327,8 +336,11 @@ struct ContentView: View {
         }
         .preferredColorScheme(.dark)
         .onOpenURL { url in
-            if !GIDSignIn.sharedInstance.handle(url), let invite = FriendInvite(url: url) {
+            guard !GIDSignIn.sharedInstance.handle(url) else { return }
+            if let invite = FriendInvite(url: url) {
                 pendingInvite = invite
+            } else if let invite = EventInvite(url: url) {
+                pendingEventInvite = invite
             }
         }
         .alert("Could not sign out", isPresented: Binding(
